@@ -1,78 +1,84 @@
-# Robot İzleme — Mobil Uygulama (Modül D)
+# Robot İzleme — Mobile App
 
-İki Tekerlekli Ev İçi Hasta Destek Robotu için mobil izleme, manuel kontrol ve test değerlendirme uygulaması (Flutter, Android/iOS).
+Mobile monitoring, manual control and test evaluation app for the two-wheeled home patient-support robot (Flutter, Android/iOS).
 
-## Ekranlar
+The app's own screens are in Turkish; the tab and button names below are given as they appear in the app.
 
-| Sekme | İçerik |
+## Install
+
+Download [`RobotIzleme.apk`](RobotIzleme.apk) to an Android phone and open it. Allow installing from that source when Android asks.
+
+## Screens
+
+| Tab | Contents |
 |---|---|
-| **Panel** | Robotun anlık durumu (dengede / hareket / dönüş / toparlanma / devrildi), pil, şarj, eğim göstergesi, mesafe sensörü, 38 kHz IR istasyon işareti, IMU yönü, ilaç kutusu |
-| **Kontrol** | Basılı tutunca sürme (ileri, geri, sola, sağa), büyük **DUR** tuşu, **İstasyona git** (otonom şarj) |
-| **Testler** | Şartnamedeki 4 test, otomatik değerlendirme, değiştirilemez kayıtlar, PDF rapor |
+| **Panel** | Live robot state (balancing / moving / turning / recovering / fallen), battery, charging, tilt gauge, distance sensor, 38 kHz IR station beacon, IMU heading, medicine box |
+| **Kontrol** | Hold-to-drive (forward, back, turn left, turn right), large **DUR** (stop) button, **İstasyona git** (autonomous docking) |
+| **Testler** | The 4 tests from the specification, automatic pass/fail, tamper-evident records, PDF reports |
 
-Sağ üstteki bağlantı etiketinden robota bağlanılır: **Wi-Fi** (WebSocket veya TCP), **Bluetooth LE** (Nordic UART / HM-10) veya donanımsız deneme için **Simülatör**.
+Connect to the robot from the status pill at the top right: **Wi-Fi** (WebSocket or TCP), **Bluetooth LE** (Nordic UART / HM-10), or the built-in **Simülatör** to try the app without hardware.
 
-## Robot ↔ Uygulama protokolü
+## Robot ↔ app protocol
 
-Her mesaj tek satır JSON'dur ve `\n` ile biter.
+Every message is a single line of JSON ending with `\n`.
 
-**Uygulama → robot**
+**App → robot**
 
 ```
-{"t":"ping","seq":17}            her saniye (1 Hz)
+{"t":"ping","seq":17}            every second (1 Hz)
 {"t":"cmd","c":"fwd"}            fwd | back | left | right | stop | dock
-{"t":"test","ev":"start","task":"charging"}   bilgi amaçlı, yok sayılabilir
+{"t":"test","ev":"start","task":"charging"}   informational, can be ignored
 ```
 
-Manuel sürüşte komut, tuş basılı tutulduğu sürece 200 ms'de bir tekrarlanır. **Robot 500 ms boyunca komut almazsa kendiliğinden durmalıdır.** Bu güvenlik kuralıdır. `dock` alındığında robot istasyonu IR ile bulup kendisi yerleşir.
+During manual driving, the command is repeated every 200 ms while the button is held. **The robot must stop by itself if it receives no command for 500 ms.** This is a safety rule. On `dock`, the robot finds the station with IR and docks by itself.
 
-**Robot → uygulama** (her ping'e yanıt olarak; hareket ölçümü için tercihen 5 Hz, şarj durumu değişince hemen)
+**Robot → app** (in reply to every ping; preferably 5 Hz for motion measurement, and immediately when the charging state changes)
 
 ```
 {"t":"tel","seq":17,"bat":82,"chg":0,"tilt":-2.4,"dist":143.5,"ir":2,"yaw":12.5,"mot":"fwd","box":1}
 ```
 
-| Alan | Anlamı | Zorunlu |
+| Field | Meaning | Required |
 |---|---|---|
-| `bat` | Pil, % | evet |
-| `chg` | Şarj devresinin CHG/STAT çıkışı (0/1) | evet |
-| `tilt` | Gövde eğimi, derece (0 = dik) | evet |
-| `dist` | Mesafe sensörü, cm (öne bakan; duvara/istasyona uzaklık) | yön, mesafe ve şarj testleri için |
-| `ir` | 38 kHz alıcı: 0 = yok, 1 = sol, 2 = orta, 4 = sağ (toplanabilir) | şarj testi için |
-| `yaw` | IMU yön açısı, derece, sola dönüş + | dönüş testleri için |
-| `box` | Kutu yük sensörü (0/1) | bütünleşik görev için |
-| `mot`, `v`, `dock`, `seq`, `ms` | Robotun hareketi, voltaj, yerleşme, ping no, çalışma süresi | hayır |
+| `bat` | Battery, % | yes |
+| `chg` | Charger CHG/STAT output (0/1) | yes |
+| `tilt` | Body tilt, degrees (0 = upright) | yes |
+| `dist` | Distance sensor, cm (front-facing; distance to wall/station) | for direction, distance and charging tests |
+| `ir` | 38 kHz receiver: 0 = none, 1 = left, 2 = centre, 4 = right (bitmask) | for the charging test |
+| `yaw` | IMU heading, degrees, left turn positive | for turn tests |
+| `box` | Box load sensor (0/1) | for the integrated task |
+| `mot`, `v`, `dock`, `seq`, `ms` | Robot motion, voltage, docked, ping number, uptime | no |
 
-Çok basit yazılımlar için `bat=82;chg=0;tilt=-2.4;dist=143` biçimi de kabul edilir.
+For very simple firmware, `bat=82;chg=0;tilt=-2.4;dist=143` is also accepted.
 
-## Testler nasıl değerlendirilir
+## How tests are evaluated
 
-Hareket, robotun gönderdiği sensör verisinden ölçülür:
+Motion is measured from the robot's sensor data:
 
-- **İleri/geri hareket ve kat edilen mesafe:** mesafe sensörü okumasının değişimi (dönüş sırasındaki ve ani sıçrayan okumalar sayılmaz).
-- **Dönüş:** IMU yaw değişimi.
-- **Toparlanma / devrilme:** eğim açısı.
-- **İstasyon:** IR işareti ve mesafe sensörü (≤ ayarlardaki istasyon mesafesi).
+- **Forward/backward motion and distance travelled:** change in the distance sensor reading (changes during turns and sudden jumps are ignored).
+- **Turns:** change in IMU yaw.
+- **Recovering / fallen:** tilt angle.
+- **Station:** IR beacon and distance sensor (≤ the station distance in settings).
 
-| Test | Geçme koşulu |
+| Test | Pass condition |
 |---|---|
-| Statik Denge | 30 sn devrilmeden dengede kalma |
-| Robot Yönlendirmesi | Seçilen komut yönünde 0,8–1,2 m (dönüşlerde 60–120°) |
-| Şarj Etme | Şarjsız başlar, IR ile istasyonu bulur, yerleşmeden sonra ≤ 5 sn içinde CHG |
-| Bütünleşik Görev | Kutu düşmez, ≥ 5 sn bekleme, ≥ 0,8 m yol, istasyonda ≤ 5 sn içinde şarj |
+| Static Balance | Stays balanced for 30 s without falling |
+| Robot Steering | 0.8–1.2 m in the commanded direction (60–120° for turns) |
+| Charging | Starts not charging, finds the station by IR, CHG within 5 s of docking |
+| Integrated Task | Box not dropped, waits ≥ 5 s, ≥ 0.8 m travelled, charging within 5 s at the station |
 
-Tüm testlerde ek olarak: devrilme olmamalı ve kablosuz bağlantı 2 sn'den uzun kopmamalıdır.
+In every test the robot must also not fall, and the wireless link must not drop for more than 2 s.
 
-"Testi Başlat"a basılan an başlangıç zaman damgasıdır. Test kendiliğinden biter (30 sn doldu, robot durdu, şarj başladı, kutu düştü) ya da "Testi Bitir" ile bitirilir. İptal edilen testler de **KALDI** olarak kaydedilir.
+The moment **Testi Başlat** (Start test) is pressed is the start timestamp. A test ends by itself (30 s elapsed, robot stopped, charging started, box dropped) or with **Testi Bitir** (End test). Cancelled tests are also saved as **KALDI** (failed).
 
-**Kayıt bütünlüğü:** Her kayıt, ölçütleri, ölçümleri, zaman damgalı telemetri günlüğünü ve bir önceki kaydın özetini içeren bir SHA-256 özetiyle mühürlenir. Bir kayıt elle değiştirilir veya silinirse uygulama bunu "değiştirilmiş" / "zincir bozuk" olarak gösterir.
+**Record integrity:** each record is sealed with a SHA-256 hash covering the criteria, measurements, timestamped telemetry log and the previous record's hash. If a record is edited or deleted by hand, the app shows it as "modified" / "chain broken".
 
-## Geliştirme
+## Development
 
 ```
 flutter pub get
-flutter test          # değerlendirme mantığı birim testleri
+flutter test          # unit tests for the evaluation logic
 flutter run
 ```
 
-Kod yapısı: `lib/link` (bağlantı + simülatör), `lib/analysis` (sensörden hareket tespiti), `lib/eval` (geçti/kaldı kuralları), `lib/storage` (mühürlü kayıtlar), `lib/report` (PDF), `lib/ui` (ekranlar).
+Code layout: `lib/link` (connection + simulator), `lib/analysis` (motion detection from sensors), `lib/eval` (pass/fail rules), `lib/storage` (sealed records), `lib/report` (PDF), `lib/ui` (screens).
