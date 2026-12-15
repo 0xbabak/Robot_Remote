@@ -1,4 +1,4 @@
-# Robot İzleme — Mobile App
+# Robot Remote — Mobile App
 
 Mobile monitoring, manual control and test evaluation app for the two-wheeled home patient-support robot (Flutter, Android/iOS).
 
