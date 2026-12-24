@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Testlerde robotun hareketini, yönünü ve konumunu ölçmek ve test videosunu kaydetmek için kamera kullanılır.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Video kaydı sessizdir; mikrofon kullanılmaz.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Robota Bluetooth LE ile bağlanmak için kullanılır.</string>
 	<key>NSLocalNetworkUsageDescription</key>

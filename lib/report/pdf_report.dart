@@ -22,7 +22,12 @@ Future<File> buildPdfReport(TestRecord r, IntegrityStatus status) async {
   PdfPoint? pt(Map<String, dynamic> e, String k) =>
       e[k] == null ? null : PdfPoint((e['t'] as num).toDouble(), (e[k] as num).toDouble());
   final tilt = [for (final e in r.telemetry) pt(e, 'tilt')].whereType<PdfPoint>().toList();
-  final dist = [for (final e in r.telemetry) pt(e, 'dist')].whereType<PdfPoint>().toList();
+  final path = [
+    for (final row in r.track)
+      if (row.length >= 3 && row[1] != null && row[2] != null) PdfPoint(row[1]!.toDouble(), row[2]!.toDouble())
+  ];
+  final st = r.stationFloor;
+  final radius = (r.data['settings']?['stationRadiusM'] as num?)?.toDouble() ?? 0.15;
 
   pw.Widget kv(String k, String v) => pw.Padding(
         padding: const pw.EdgeInsets.symmetric(vertical: 1.5),
@@ -88,7 +93,7 @@ Future<File> buildPdfReport(TestRecord r, IntegrityStatus status) async {
       pw.Text('Ölçülen değerler', style: pw.TextStyle(font: bold, fontSize: 12)),
       pw.SizedBox(height: 4),
       for (final m in r.metrics) kv(m.key, m.value),
-      if (tilt.length >= 2 || dist.length >= 2) ...[
+      if (tilt.length >= 2 || path.length >= 2) ...[
         pw.SizedBox(height: 12),
         pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
           if (tilt.length >= 2)
@@ -99,20 +104,20 @@ Future<File> buildPdfReport(TestRecord r, IntegrityStatus status) async {
                 _lineChart(tilt, symmetric: true, color: PdfColors.deepOrange),
               ]),
             ),
-          if (tilt.length >= 2 && dist.length >= 2) pw.SizedBox(width: 12),
-          if (dist.length >= 2)
+          if (tilt.length >= 2 && path.length >= 2) pw.SizedBox(width: 12),
+          if (path.length >= 2)
             pw.Expanded(
               child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
-                pw.Text('Mesafe sensörü (cm) – zaman', style: pw.TextStyle(font: bold)),
+                pw.Text('Kamera izi – üstten görünüm (m)', style: pw.TextStyle(font: bold)),
                 pw.SizedBox(height: 4),
-                _lineChart(dist, symmetric: false, color: PdfColors.teal),
+                _trajectory(path, st == null ? null : PdfPoint(st.dx, st.dy), radius),
               ]),
             ),
         ]),
       ],
       if (r.events.isNotEmpty) ...[
         pw.SizedBox(height: 12),
-        pw.Text('Hareket olayları (robot sensörlerinden)', style: pw.TextStyle(font: bold, fontSize: 12)),
+        pw.Text('Hareket olayları (kameradan)', style: pw.TextStyle(font: bold, fontSize: 12)),
         pw.SizedBox(height: 4),
         pw.TableHelper.fromTextArray(
           headers: ['t (sn)', 'Durum', 'Yön'],
@@ -120,12 +125,8 @@ Future<File> buildPdfReport(TestRecord r, IntegrityStatus status) async {
             for (final e in r.events)
               [
                 (e['t'] as num).toStringAsFixed(2),
-                e['event'] == 'box_drop'
-                    ? 'KUTU DÜŞTÜ'
-                    : e['event'] == 'charge_start'
-                        ? 'ŞARJ BAŞLADI'
-                        : MotionState.values.byName(e['state'] as String).label,
-                e['dir'] != null ? MoveDir.values.byName(e['dir'] as String).label : '',
+                eventLabel(e),
+                eventDirLabel(e),
               ],
           ],
           headerStyle: pw.TextStyle(font: bold),
@@ -137,7 +138,7 @@ Future<File> buildPdfReport(TestRecord r, IntegrityStatus status) async {
         pw.Text('Robottan alınan durum bilgisi (1 Hz)', style: pw.TextStyle(font: bold, fontSize: 12)),
         pw.SizedBox(height: 4),
         pw.TableHelper.fromTextArray(
-          headers: ['t (sn)', 'Pil (%)', 'Şarj', 'Eğim (°)', 'Mesafe (cm)', 'IR', 'Yaw (°)', 'Kutu'],
+          headers: ['t (sn)', 'Pil (%)', 'Şarj', 'Eğim (°)'],
           data: [
             for (final e in r.telemetry)
               [
@@ -145,10 +146,6 @@ Future<File> buildPdfReport(TestRecord r, IntegrityStatus status) async {
                 e['bat']?.toString() ?? '-',
                 e['chg'] == true ? 'VAR' : 'yok',
                 e['tilt']?.toString() ?? '-',
-                e['dist']?.toString() ?? '-',
-                e['ir']?.toString() ?? '-',
-                e['yaw']?.toString() ?? '-',
-                e['box'] == null ? '-' : (e['box'] == true ? 'var' : 'YOK'),
               ],
           ],
           headerStyle: pw.TextStyle(font: bold),
@@ -161,10 +158,12 @@ Future<File> buildPdfReport(TestRecord r, IntegrityStatus status) async {
       kv('Doğrulama', status.label),
       kv('Kayıt özeti (SHA-256)', r.hash),
       kv('Önceki kayıt özeti', r.prevHash),
+      if (r.videoFile != null) kv('Test videosu', '${r.videoFile} (${((r.videoBytes ?? 0) / 1e6).toStringAsFixed(1)} MB)'),
+      if (r.videoSha256 != null) kv('Video özeti (SHA-256)', r.videoSha256!),
       pw.SizedBox(height: 4),
       pw.Text(
         'Sonuç, test bitiminde uygulama tarafından otomatik hesaplanmış ve kayıt anında mühürlenmiştir. Kayıt özeti; '
-        'ölçütleri, ölçülen değerleri, zaman damgalı telemetri günlüğünü ve bir önceki kaydın özetini kapsar. '
+        'ölçütleri, ölçülen değerleri, kamera izini, zaman damgalı telemetri günlüğünü, test videosunun özetini ve bir önceki kaydın özetini kapsar. '
         'Bu değerlerden herhangi biri sonradan değiştirilirse uygulama kaydı "değiştirilmiş" olarak gösterir.',
         style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
       ),
@@ -214,6 +213,51 @@ pw.Widget _lineChart(List<PdfPoint> pts, {required bool symmetric, required PdfC
           g.lineTo(q.x, q.y);
         }
         g.strokePath();
+      },
+    ),
+  );
+}
+
+pw.Widget _trajectory(List<PdfPoint> pts, PdfPoint? station, double radius) {
+  return pw.Container(
+    height: 150,
+    decoration: pw.BoxDecoration(border: pw.Border.all(color: PdfColors.grey400)),
+    child: pw.CustomPaint(
+      size: const PdfPoint(240, 150),
+      painter: (PdfGraphics g, PdfPoint size) {
+        final all = [...pts, if (station != null) ...[PdfPoint(station.x - radius, station.y - radius), PdfPoint(station.x + radius, station.y + radius)]];
+        final minX = all.map((p) => p.x).reduce(math.min), maxX = all.map((p) => p.x).reduce(math.max);
+        final minY = all.map((p) => p.y).reduce(math.min), maxY = all.map((p) => p.y).reduce(math.max);
+        final span = math.max(0.5, math.max(maxX - minX, maxY - minY)) * 1.15;
+        final cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+        final side = math.min(size.x, size.y) - 16;
+        final ox = (size.x - side) / 2, oy = (size.y - side) / 2;
+        PdfPoint m(PdfPoint p) => PdfPoint(ox + (p.x - cx + span / 2) / span * side, oy + (p.y - cy + span / 2) / span * side);
+        if (station != null) {
+          final c = m(station);
+          g
+            ..setFillColor(PdfColors.green100)
+            ..drawEllipse(c.x, c.y, radius / span * side, radius / span * side)
+            ..fillPath();
+        }
+        g
+          ..setStrokeColor(PdfColors.blue800)
+          ..setLineWidth(1.2);
+        final p0 = m(pts.first);
+        g.moveTo(p0.x, p0.y);
+        for (final p in pts.skip(1)) {
+          final q = m(p);
+          g.lineTo(q.x, q.y);
+        }
+        g.strokePath();
+        final a = m(pts.first), b = m(pts.last);
+        g
+          ..setFillColor(PdfColors.blueGrey)
+          ..drawEllipse(a.x, a.y, 3, 3)
+          ..fillPath()
+          ..setFillColor(PdfColors.deepOrange)
+          ..drawEllipse(b.x, b.y, 3, 3)
+          ..fillPath();
       },
     ),
   );

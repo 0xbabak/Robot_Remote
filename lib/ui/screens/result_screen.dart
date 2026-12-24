@@ -7,7 +7,10 @@ import '../../models/task.dart';
 import '../../report/pdf_report.dart';
 import '../../storage/record_store.dart';
 import '../../analysis/motion.dart';
+import '../../models/settings.dart';
 import '../widgets/common.dart';
+import '../widgets/trajectory_plot.dart';
+import 'video_screen.dart';
 
 /// Read-only view of a sealed test record.
 class ResultScreen extends StatefulWidget {
@@ -59,7 +62,13 @@ class _ResultScreenState extends State<ResultScreen> {
     final t = Theme.of(context);
     final df = DateFormat('dd MMMM yyyy, HH:mm:ss', 'tr_TR');
     final tilts = [for (final e in r.telemetry) if (e['tilt'] != null) (e['tilt'] as num).toDouble()];
-    final dists = [for (final e in r.telemetry) if (e['dist'] != null) (e['dist'] as num).toDouble()];
+    final store = context.read<RecordStore>();
+    final video = store.videoOf(r);
+    final radius = (r.data['settings']?['stationRadiusM'] as num?)?.toDouble() ?? context.read<SettingsStore>().value.stationRadiusM;
+    final path = [
+      for (final row in r.track)
+        if (row.length >= 3 && row[1] != null && row[2] != null) Offset(row[1]!.toDouble(), row[2]!.toDouble())
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -123,16 +132,32 @@ class _ResultScreenState extends State<ResultScreen> {
               subtitle: Text(c.detail),
             ),
         ]),
+        if (video != null)
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.play_circle_fill, size: 36),
+              title: const Text('Test videosu'),
+              subtitle: Text(r.videoBytes == null ? 'Kamera kaydı' : '${(r.videoBytes! / 1e6).toStringAsFixed(1)} MB · özeti mühürlü'),
+              trailing: IconButton(
+                tooltip: 'Videoyu paylaş',
+                icon: const Icon(Icons.share),
+                onPressed: () => SharePlus.instance
+                    .share(ShareParams(files: [XFile(video.path, mimeType: 'video/mp4')], subject: 'Test videosu ${r.id}')),
+              ),
+              onTap: () => Navigator.push(
+                  context, MaterialPageRoute(builder: (_) => VideoScreen(file: video, title: '${r.task.title} · video'))),
+            ),
+          ),
+        if (path.length >= 2)
+          _section('Kamera izi (üstten görünüm)', [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: TrajectoryPlot(points: path, station: r.stationFloor, stationRadiusM: radius),
+            ),
+          ]),
         if (tilts.length >= 2)
           _section('Eğim (°)', [
             Padding(padding: const EdgeInsets.all(12), child: Sparkline(values: tilts, height: 80)),
-          ]),
-        if (dists.length >= 2)
-          _section('Mesafe sensörü (cm)', [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Sparkline(values: dists, height: 80, symmetric: false, color: Colors.teal),
-            ),
           ]),
         _section('Ölçülen değerler', [
           Padding(
@@ -148,12 +173,7 @@ class _ResultScreenState extends State<ResultScreen> {
                 for (final e in r.events)
                   _kv(
                     '${(e['t'] as num).toStringAsFixed(2)} sn',
-                    e['event'] == 'box_drop'
-                        ? 'KUTU DÜŞTÜ'
-                        : e['event'] == 'charge_start'
-                            ? 'ŞARJ BAŞLADI'
-                            : '${MotionState.values.byName(e['state'] as String).label}'
-                            '${e['dir'] != 'none' ? ' · ${MoveDir.values.byName(e['dir'] as String).label}' : ''}',
+                    eventLabel(e) + (eventDirLabel(e).isEmpty ? '' : ' · ${eventDirLabel(e)}'),
                   ),
               ]),
             ),
@@ -171,6 +191,7 @@ class _ResultScreenState extends State<ResultScreen> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               _kv('Kayıt özeti', r.hash, mono: true),
               _kv('Önceki özet', r.prevHash, mono: true),
+              if (r.videoSha256 != null) _kv('Video özeti', r.videoSha256!, mono: true),
             ]),
           ),
         ]),

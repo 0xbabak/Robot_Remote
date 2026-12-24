@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Offset;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -38,16 +39,29 @@ class TestRecord {
       [for (final e in data['telemetry'] as List? ?? []) (e as Map).cast<String, dynamic>()];
   List<Map<String, dynamic>> get events =>
       [for (final e in data['events'] as List? ?? []) (e as Map).cast<String, dynamic>()];
+  /// Camera track: [t, x, y, heading?] rows in metres / radians.
   List<List<num?>> get track => [for (final e in data['track'] as List? ?? []) (e as List).cast<num?>()];
+  String? get videoFile => data['video']?['file'] as String?;
+  String? get videoSha256 => data['video']?['sha256'] as String?;
+  int? get videoBytes => data['video']?['bytes'] as int?;
+  Offset? get stationFloor {
+    final s = params['station'] as List?;
+    return s == null ? null : Offset((s[0] as num).toDouble(), (s[1] as num).toDouble());
+  }
+
+  double? get areaWidthM => (params['areaW'] as num?)?.toDouble();
+  double? get areaDepthM => (params['areaD'] as num?)?.toDouble();
 }
 
-enum IntegrityStatus { ok, recordModified, chainBroken }
+enum IntegrityStatus { ok, recordModified, chainBroken, videoMissing, videoModified }
 
 extension IntegrityText on IntegrityStatus {
   String get label => switch (this) {
         IntegrityStatus.ok => 'Doğrulandı',
         IntegrityStatus.recordModified => 'Kayıt değiştirilmiş!',
         IntegrityStatus.chainBroken => 'Kayıt zinciri bozuk!',
+        IntegrityStatus.videoMissing => 'Video dosyası bulunamadı!',
+        IntegrityStatus.videoModified => 'Video değiştirilmiş!',
       };
   bool get isOk => this == IntegrityStatus.ok;
 }
@@ -93,11 +107,27 @@ class RecordStore extends ChangeNotifier {
     await verifyAll();
   }
 
-  /// Seals (hashes) and stores a record.
-  Future<TestRecord> append(Map<String, dynamic> body) async {
+  /// Seals (hashes) and stores a record. When [videoTemp] is given, the test video
+  /// is moved next to the record and its SHA-256 becomes part of the sealed data.
+  Future<TestRecord> append(Map<String, dynamic> body, {File? videoTemp}) async {
     final seq = _records.isEmpty ? 1 : (_records.last.data['seq'] as int) + 1;
     final id = 'T${seq.toString().padLeft(4, '0')}_${DateTime.now().millisecondsSinceEpoch}';
     final data = Map<String, dynamic>.of(body);
+    if (videoTemp != null && await videoTemp.exists()) {
+      final target = File('${dir.path}/$id.mp4');
+      File moved;
+      try {
+        moved = await videoTemp.rename(target.path);
+      } catch (_) {
+        moved = await videoTemp.copy(target.path);
+        try {
+          await videoTemp.delete();
+        } catch (_) {}
+      }
+      final bytes = await moved.length();
+      final digest = await sha256.bind(moved.openRead()).first;
+      data['video'] = {'file': '$id.mp4', 'sha256': digest.toString(), 'bytes': bytes};
+    }
     data['id'] = id;
     data['seq'] = seq;
     data['prevHash'] = _records.isEmpty ? 'GENESIS' : _records.last.hash;
@@ -115,6 +145,12 @@ class RecordStore extends ChangeNotifier {
   Future<IntegrityStatus> verify(TestRecord r, {String? expectedPrev}) async {
     if (computeRecordHash(r.data) != r.hash) return IntegrityStatus.recordModified;
     if (expectedPrev != null && r.prevHash != expectedPrev) return IntegrityStatus.chainBroken;
+    final vf = videoOf(r);
+    if (vf != null) {
+      if (!await vf.exists()) return IntegrityStatus.videoMissing;
+      final digest = await sha256.bind(vf.openRead()).first;
+      if (digest.toString() != r.videoSha256) return IntegrityStatus.videoModified;
+    }
     return IntegrityStatus.ok;
   }
 
@@ -128,5 +164,20 @@ class RecordStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Deletes every record and video. The next record starts a new chain (GENESIS).
+  Future<void> clearAll() async {
+    for (final f in dir.listSync().whereType<File>()) {
+      if (f.path.endsWith('.json') || f.path.endsWith('.mp4')) {
+        try {
+          await f.delete();
+        } catch (_) {}
+      }
+    }
+    _records.clear();
+    _status.clear();
+    notifyListeners();
+  }
+
   File jsonFile(TestRecord r) => File('${dir.path}/${r.id}.json');
+  File? videoOf(TestRecord r) => r.videoFile == null ? null : File('${dir.path}/${r.videoFile}');
 }

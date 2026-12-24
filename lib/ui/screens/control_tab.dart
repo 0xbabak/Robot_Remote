@@ -67,13 +67,10 @@ class _ControlTabState extends State<ControlTab> {
         child: Row(children: [
           Expanded(child: _MiniStat(Icons.battery_std, batteryText(tel?.battery))),
           Expanded(child: _MiniStat(Icons.straighten, tel?.tilt == null ? '—' : '${tel!.tilt!.toStringAsFixed(1)}°')),
-          Expanded(
-              child: _MiniStat(Icons.social_distance, tel?.distanceCm == null ? '—' : '${tel!.distanceCm!.toStringAsFixed(0)} cm')),
-          Expanded(child: _MiniStat(Icons.sensors, tel?.irText ?? '—')),
+          Expanded(child: _MiniStat(Icons.bolt, tel == null ? '—' : (tel.charging ? 'Şarjda' : 'Şarj yok'))),
         ]),
       ),
-      MotionCard(motion: link.motion),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
       Center(
         child: SizedBox(
           width: 300,

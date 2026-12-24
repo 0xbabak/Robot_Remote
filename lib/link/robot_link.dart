@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../analysis/motion.dart';
 import '../models/settings.dart';
 import '../models/telemetry.dart';
 import 'transport.dart';
@@ -43,13 +42,8 @@ class RobotLink extends ChangeNotifier {
 
   LinkConfig? config;
 
-  /// Detection settings used for the live motion estimate.
+  /// App settings (kept for future link-level options).
   AppSettings settings = const AppSettings();
-  MotionAnalyzer? _analyzer;
-  final _clock = Stopwatch()..start();
-
-  /// Live motion estimate from the robot's sensors (distance, yaw, tilt).
-  MotionSnapshot motion = const MotionSnapshot();
   LinkState state = LinkState.disconnected;
   String? lastError;
 
@@ -185,8 +179,6 @@ class RobotLink extends ChangeNotifier {
       latencyMs = now.difference(_pingSent.remove(tel.seq)!).inMicroseconds / 1000;
     }
     latest = tel;
-    _analyzer ??= MotionAnalyzer(settings);
-    motion = _analyzer!.update(_clock.elapsedMicroseconds / 1e6, tel);
     history.add(tel);
     if (history.length > historyLength) history.removeAt(0);
     _telCtrl.add(tel);
@@ -198,7 +190,6 @@ class RobotLink extends ChangeNotifier {
 
   void applySettings(AppSettings s) {
     settings = s;
-    _analyzer = null;
   }
 
   Future<void> send(Map<String, dynamic> msg) async {

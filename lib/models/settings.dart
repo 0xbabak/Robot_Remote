@@ -7,63 +7,60 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// (30 s, 0.8-1.2 m, 5 s, 2 s) are fixed in the evaluator and are not editable here.
 class AppSettings {
   const AppSettings({
-    this.fallAngleDeg = 45,
+    this.fallAngleDeg = 36,
     this.recoverAngleDeg = 8,
-    this.dockDistanceCm = 10,
-    this.moveSpeedCmps = 3,
-    this.turnRateDps = 20,
-    this.sensorFacesFront = true,
-    this.maxDistanceJumpCm = 40,
+    this.stationRadiusM = 0.06,
+    this.moveSpeedMps = 0.06,
+    this.turnRateDps = 25,
+    this.recordVideo = true,
+    this.highResolution = false,
   });
 
-  /// |tilt| at or above this angle means the robot has fallen.
+  /// |tilt| at or above this angle means the robot has fallen (robot E-Stop: 36°).
   final double fallAngleDeg;
 
   /// |tilt| at or above this angle (below fall) means the robot is recovering its balance.
   final double recoverAngleDeg;
 
-  /// Distance sensor reading at or below which the robot is at the station.
-  final double dockDistanceCm;
+  /// How far (along the floor) the robot may be from the saved charging position.
+  final double stationRadiusM;
 
-  /// Rate of change of the distance reading above which the robot is moving.
-  final double moveSpeedCmps;
+  /// Speed (camera) above which the robot is moving.
+  final double moveSpeedMps;
 
-  /// Yaw rate above which the robot is turning.
+  /// Yaw rate (camera) above which the robot is turning.
   final double turnRateDps;
 
-  /// True if the distance sensor looks forward (distance falls when driving forward).
-  final bool sensorFacesFront;
-
-  /// A larger change between two readings is treated as a sensor glitch / new target.
-  final double maxDistanceJumpCm;
+  final bool recordVideo;
+  final bool highResolution;
 
   AppSettings copyWith({
     double? fallAngleDeg,
     double? recoverAngleDeg,
-    double? dockDistanceCm,
-    double? moveSpeedCmps,
+    double? stationRadiusM,
+    double? moveSpeedMps,
     double? turnRateDps,
-    bool? sensorFacesFront,
-    double? maxDistanceJumpCm,
+    bool? recordVideo,
+    bool? highResolution,
   }) =>
       AppSettings(
         fallAngleDeg: fallAngleDeg ?? this.fallAngleDeg,
         recoverAngleDeg: recoverAngleDeg ?? this.recoverAngleDeg,
-        dockDistanceCm: dockDistanceCm ?? this.dockDistanceCm,
-        moveSpeedCmps: moveSpeedCmps ?? this.moveSpeedCmps,
+        stationRadiusM: stationRadiusM ?? this.stationRadiusM,
+        moveSpeedMps: moveSpeedMps ?? this.moveSpeedMps,
         turnRateDps: turnRateDps ?? this.turnRateDps,
-        sensorFacesFront: sensorFacesFront ?? this.sensorFacesFront,
-        maxDistanceJumpCm: maxDistanceJumpCm ?? this.maxDistanceJumpCm,
+        recordVideo: recordVideo ?? this.recordVideo,
+        highResolution: highResolution ?? this.highResolution,
       );
 
   Map<String, dynamic> toJson() => {
         'fallAngleDeg': fallAngleDeg,
         'recoverAngleDeg': recoverAngleDeg,
-        'dockDistanceCm': dockDistanceCm,
-        'moveSpeedCmps': moveSpeedCmps,
+        'stationRadiusM': stationRadiusM,
+        'moveSpeedMps': moveSpeedMps,
         'turnRateDps': turnRateDps,
-        'sensorFacesFront': sensorFacesFront,
-        'maxDistanceJumpCm': maxDistanceJumpCm,
+        'recordVideo': recordVideo,
+        'highResolution': highResolution,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> j) {
@@ -72,11 +69,11 @@ class AppSettings {
     return AppSettings(
       fallAngleDeg: n('fallAngleDeg', d.fallAngleDeg),
       recoverAngleDeg: n('recoverAngleDeg', d.recoverAngleDeg),
-      dockDistanceCm: n('dockDistanceCm', d.dockDistanceCm),
-      moveSpeedCmps: n('moveSpeedCmps', d.moveSpeedCmps),
+      stationRadiusM: n('stationRadiusM', d.stationRadiusM),
+      moveSpeedMps: n('moveSpeedMps', d.moveSpeedMps),
       turnRateDps: n('turnRateDps', d.turnRateDps),
-      sensorFacesFront: j['sensorFacesFront'] as bool? ?? d.sensorFacesFront,
-      maxDistanceJumpCm: n('maxDistanceJumpCm', d.maxDistanceJumpCm),
+      recordVideo: j['recordVideo'] as bool? ?? d.recordVideo,
+      highResolution: j['highResolution'] as bool? ?? d.highResolution,
     );
   }
 }
@@ -91,7 +88,7 @@ class SettingsStore extends ChangeNotifier {
     }
   }
 
-  static const _key = 'settings.v2';
+  static const _key = 'settings.v4';
   final SharedPreferences _prefs;
   AppSettings _value = const AppSettings();
 

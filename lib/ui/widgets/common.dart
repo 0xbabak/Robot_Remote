@@ -190,9 +190,10 @@ IconData batteryIcon(double? b, bool charging) {
 
 /// Large card showing what the robot is doing right now.
 class MotionCard extends StatelessWidget {
-  const MotionCard({super.key, required this.motion, this.margin});
+  const MotionCard({super.key, required this.motion, this.margin, this.compact = false});
   final MotionSnapshot motion;
   final EdgeInsetsGeometry? margin;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -220,23 +221,24 @@ class MotionCard extends StatelessWidget {
     return Card(
       margin: margin,
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(compact ? 10 : 16),
         child: Row(children: [
           Container(
-            width: 64,
-            height: 64,
+            width: compact ? 44 : 64,
+            height: compact ? 44 : 64,
             decoration: BoxDecoration(color: color.withValues(alpha: 0.12), shape: BoxShape.circle),
-            child: Icon(icon, size: 38, color: color),
+            child: Icon(icon, size: compact ? 28 : 38, color: color),
           ),
-          const SizedBox(width: 16),
+          SizedBox(width: compact ? 10 : 16),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(m.state.label, style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700, color: color)),
+              Text(m.state.label,
+                  style: (compact ? t.textTheme.titleMedium : t.textTheme.headlineSmall)?.copyWith(fontWeight: FontWeight.w700, color: color)),
               const SizedBox(height: 2),
               Text(
                 m.dir == MoveDir.none
                     ? 'Yön: —'
-                    : 'Yön: ${m.dir.label}  ·  ${m.state == MotionState.turning ? '${m.yawRateDps.abs().toStringAsFixed(0)}°/s' : '${m.speedCmps.abs().toStringAsFixed(0)} cm/s'}',
+                    : 'Yön: ${m.dir.label}  ·  ${m.state == MotionState.turning ? '${m.yawRateDps.abs().toStringAsFixed(0)}°/s' : '${(m.speed * 100).toStringAsFixed(0)} cm/s'}',
                 style: t.textTheme.bodyMedium,
               ),
             ]),

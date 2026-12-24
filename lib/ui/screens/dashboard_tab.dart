@@ -21,7 +21,6 @@ class DashboardTab extends StatelessWidget {
     final recent = link.history.length > 60 ? link.history.sublist(link.history.length - 60) : link.history;
 
     return ListView(padding: const EdgeInsets.only(top: 4, bottom: 24), children: [
-      MotionCard(motion: link.motion),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         child: GridView.count(
@@ -45,28 +44,30 @@ class DashboardTab extends StatelessWidget {
               color: tel?.charging == true ? passColor : null,
             ),
             StatTile(
-              label: 'Mesafe sensörü',
-              value: tel?.distanceCm == null ? '—' : '${tel!.distanceCm!.toStringAsFixed(0)} cm',
-              icon: Icons.social_distance,
-              sub: tel?.distanceCm != null && tel!.distanceCm! <= settings.dockDistanceCm ? 'İstasyonda' : null,
+              label: 'Eğim',
+              value: tel?.tilt == null ? '—' : '${tel!.tilt!.toStringAsFixed(1)}°',
+              icon: Icons.straighten,
+              color: (tel?.tilt?.abs() ?? 0) >= settings.fallAngleDeg ? failColor : null,
             ),
             StatTile(
-              label: 'IR istasyon (38 kHz)',
-              value: tel?.irText ?? '—',
-              icon: Icons.sensors,
-              color: tel?.irCentered == true ? passColor : (tel?.irSeen == true ? Colors.orange : null),
+              label: 'Robot durumu',
+              value: tel?.robotState ?? '—',
+              icon: Icons.smart_toy_outlined,
             ),
-            StatTile(
-              label: 'Yön (IMU)',
-              value: tel?.yawDeg == null ? '—' : '${tel!.yawDeg!.toStringAsFixed(0)}°',
-              icon: Icons.explore_outlined,
-            ),
-            StatTile(
-              label: 'İlaç kutusu',
-              value: tel?.boxPresent == null ? '—' : (tel!.boxPresent! ? 'Yerinde' : 'Yok'),
-              icon: Icons.medication_outlined,
-              color: tel?.boxPresent == false ? failColor : null,
-            ),
+            // Optional extras, shown only when the robot sends them.
+            if (tel?.distanceCm != null)
+              StatTile(
+                label: 'Mesafe sensörü',
+                value: '${tel!.distanceCm!.toStringAsFixed(0)} cm',
+                icon: Icons.social_distance,
+              ),
+            if (tel?.ir != null)
+              StatTile(
+                label: 'IR istasyon (38 kHz)',
+                value: tel!.irText,
+                icon: Icons.sensors,
+                color: tel.irCentered ? passColor : (tel.irSeen ? Colors.orange : null),
+              ),
           ],
         ),
       ),

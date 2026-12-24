@@ -1,5 +1,9 @@
+import 'dart:math' as math;
+import 'dart:ui' show Offset;
+
+import '../models/calibration.dart';
 import '../models/settings.dart';
-import '../models/telemetry.dart';
+import '../vision/qr_geometry.dart';
 
 enum MotionState { unknown, staticBalance, moving, turning, recovering, fallen }
 
@@ -26,175 +30,270 @@ extension MoveDirText on MoveDir {
       };
 }
 
-double wrapDeg(double a) {
-  while (a > 180) {
-    a -= 360;
+/// Text for one entry of a test's event log (state changes and named events).
+String eventLabel(Map<String, dynamic> e) => switch (e['event']) {
+      'box_drop' => 'KUTU DÜŞTÜ',
+      'charge_start' => 'ŞARJ BAŞLADI',
+      'latched' => 'İSTASYONA KENETLENDİ',
+      'dock_request' => 'OTONOM YERLEŞME KOMUTU GÖNDERİLDİ',
+      final String other => other,
+      _ => MotionState.values.asNameMap()[e['state']]?.label ?? '—',
+    };
+
+/// Direction text of an event, empty when it has none.
+String eventDirLabel(Map<String, dynamic> e) {
+  final d = MoveDir.values.asNameMap()[e['dir']];
+  return d == null || d == MoveDir.none ? '' : d.label;
+}
+
+double wrapAngle(double a) {
+  while (a > math.pi) {
+    a -= 2 * math.pi;
   }
-  while (a < -180) {
-    a += 360;
+  while (a < -math.pi) {
+    a += 2 * math.pi;
   }
   return a;
+}
+
+double radToDeg(double r) => r * 180 / math.pi;
+
+/// Robot state measured by the phone camera for one frame (side view, QR codes).
+class RobotPose {
+  const RobotPose({
+    required this.t,
+    this.robotCorners,
+    this.stationCorners,
+    this.position,
+    this.heading,
+    this.tiltDeg,
+    this.boxPos,
+  });
+
+  /// Seconds since the test started.
+  final double t;
+
+  /// Normalised corners of the robot / station codes (for the overlay).
+  final List<Offset>? robotCorners, stationCorners;
+
+  /// Robot position along the floor in metres from the station code (y is always 0 in
+  /// the side view: motion towards or away from the camera is not measured).
+  final Offset? position;
+
+  /// Direction of the robot's front: 0 = image-right, π = image-left.
+  final double? heading;
+
+  /// Tilt measured from the rotation of the robot code, degrees.
+  final double? tiltDeg;
+
+  /// Position of the medicine box (not tracked yet).
+  final Offset? boxPos;
+
+  bool get visible => position != null;
+  bool get stationVisible => stationCorners != null;
+
+  Offset? get centerImg =>
+      robotCorners == null ? null : robotCorners!.reduce((a, b) => a + b) / robotCorners!.length.toDouble();
+
+  /// Builds the pose from the codes found in one frame.
+  static RobotPose fromQr(double t, Map<QrRole, QrSighting> found, Calibration c, ScaleFilter scale) {
+    final robot = found[QrRole.robot];
+    final station = found[QrRole.station];
+    final view = c.sideView;
+    Offset? pos;
+    double? tilt;
+    if (robot != null) {
+      // The remembered station position keeps the origin fixed through the whole test;
+      // the live station code is used only when nothing was remembered.
+      final stationPx = c.stationCenter != null
+          ? Offset(c.stationCenter!.dx * robot.frame.width, c.stationCenter!.dy * robot.frame.height)
+          : station?.center;
+      final mpp = scale.update(view.scale(robot));
+      // Without a station code the picture's left edge is the origin (distances still work).
+      pos = Offset(view.positionM(robot, stationPx ?? Offset.zero, metresPerPx: mpp), 0);
+      tilt = view.tiltDeg(robot, station: station);
+    }
+    return RobotPose(
+      t: t,
+      robotCorners: robot?.normalised,
+      stationCorners: station?.normalised,
+      position: pos,
+      heading: robot == null ? null : view.heading,
+      tiltDeg: tilt,
+    );
+  }
 }
 
 class MotionSnapshot {
   const MotionSnapshot({
     this.state = MotionState.unknown,
     this.dir = MoveDir.none,
-    this.speedCmps = 0,
+    this.speed = 0,
     this.yawRateDps = 0,
-    this.distanceCm,
-    this.yawDeg,
-    this.distanceStepCm = 0,
-    this.distanceJump = false,
+    this.position,
+    this.heading,
     this.stillSince,
   });
 
   final MotionState state;
   final MoveDir dir;
 
-  /// Signed speed along the robot axis, cm/s (positive = forward).
-  final double speedCmps;
+  /// Speed on the floor, m/s.
+  final double speed;
   final double yawRateDps;
-  final double? distanceCm;
-  final double? yawDeg;
 
-  /// Signed forward travel since the previous sample, cm (0 if not measurable).
-  final double distanceStepCm;
+  /// Smoothed floor position.
+  final Offset? position;
+  final double? heading;
 
-  /// True when the distance reading jumped (new target after a turn, or a glitch).
-  final bool distanceJump;
-
-  /// Time of the last real change in distance (≥ 2 cm) or yaw (≥ 3°): when the robot
-  /// is static, this is the moment it actually stopped (the speed window lags behind).
+  /// Time of the last real movement (≥ 3 cm or ≥ 5°). When the robot is static this is
+  /// the moment it actually stopped; the speed window itself lags by a fraction of a second.
   final double? stillSince;
 }
 
-class _S {
-  _S(this.t, this.d, this.yaw);
+class _Sample {
+  _Sample(this.t, this.pos, this.heading);
   final double t;
-  final double? d; // forward-positive travel coordinate (cm)
-  final double? yaw; // unwrapped
+  final Offset pos;
+  final double? heading; // unwrapped
 }
 
-/// Derives the robot's motion from its sensor telemetry:
-/// * distance sensor (cm) → forward/backward motion and travelled distance,
-/// * IMU yaw → turning left/right and turn angle,
-/// * tilt → recovering / fallen,
-/// * the robot's own `mot` field is used only when no sensor data is available.
+/// Turns the camera pose stream (plus the robot's tilt) into a debounced motion state:
+/// moving / turning / static balance from the camera, recovering / fallen from the tilt.
 class MotionAnalyzer {
   MotionAnalyzer(this.settings);
 
   final AppSettings settings;
-  static const _window = 1.6;
+  static const _window = 0.7;
+  static const _debounce = 0.3;
 
-  final _win = <_S>[];
-  double? _prevDist, _prevYaw;
-  double _travel = 0; // accumulated forward-positive travel, cm
-  double _yawUnwrapped = 0;
-  double? _anchorTravel, _anchorYaw;
-  double _lastMoveT = 0;
+  final _win = <_Sample>[];
+  double? _prevHeading;
+  double _unwrapped = 0;
+  double? lastKnownHeading;
+  double _lastVisibleT = -1e9;
 
-  MotionSnapshot update(double t, Telemetry tel) {
-    var step = 0.0;
-    var jump = false;
-    double? coord;
-    if (tel.distanceCm != null) {
-      final d = tel.distanceCm!;
-      if (_prevDist != null) {
-        final delta = d - _prevDist!;
-        if (delta.abs() > settings.maxDistanceJumpCm) {
-          jump = true;
-          _win.clear(); // new reference surface: restart the speed estimate
-        } else {
-          // Sensor looking forward: the reading falls as the robot drives forward.
-          step = settings.sensorFacesFront ? -delta : delta;
-          _travel += step;
-        }
-      }
-      _prevDist = d;
-      coord = _travel;
-    }
-    double? yawU;
-    if (tel.yawDeg != null) {
-      _yawUnwrapped = _prevYaw == null ? tel.yawDeg! : _yawUnwrapped + wrapDeg(tel.yawDeg! - _prevYaw!);
-      _prevYaw = tel.yawDeg;
-      yawU = _yawUnwrapped;
-    }
-    // Noise-tolerant "last moved" time.
-    if (jump) _anchorTravel = coord;
-    if (coord != null) {
-      if (_anchorTravel == null || (coord - _anchorTravel!).abs() >= 2) {
-        if (_anchorTravel != null) _lastMoveT = t;
-        _anchorTravel = coord;
-      }
-    }
-    if (yawU != null) {
-      if (_anchorYaw == null || (yawU - _anchorYaw!).abs() >= 3) {
-        if (_anchorYaw != null) _lastMoveT = t;
-        _anchorYaw = yawU;
-      }
-    }
-    if (_win.isEmpty && _lastMoveT == 0) _lastMoveT = t;
+  Offset? _anchorPos;
+  double? _anchorHeading;
+  double? _lastMoveT;
 
-    _win.add(_S(t, coord, yawU));
+  MotionState _state = MotionState.unknown;
+  MoveDir _dir = MoveDir.none;
+  MotionState? _cand;
+  MoveDir _candDir = MoveDir.none;
+  double _candSince = 0;
+
+  MotionSnapshot update(RobotPose pose, double? tiltDeg) {
+    final t = pose.t;
+    double? unwrappedHeading;
+    if (pose.heading != null) {
+      _unwrapped = _prevHeading == null ? pose.heading! : _unwrapped + wrapAngle(pose.heading! - _prevHeading!);
+      _prevHeading = pose.heading;
+      lastKnownHeading = pose.heading;
+      unwrappedHeading = _unwrapped;
+    }
+    if (pose.position != null) {
+      _win.add(_Sample(t, pose.position!, unwrappedHeading));
+      _lastVisibleT = t;
+    }
     while (_win.isNotEmpty && _win.first.t < t - _window) {
       _win.removeAt(0);
     }
 
-    final ds = [for (final s in _win) if (s.d != null) s];
-    final ys = [for (final s in _win) if (s.yaw != null) s];
-    double? speed, yawRate;
-    if (ds.length >= 2 && ds.last.t - ds.first.t >= 0.3) {
-      speed = _slope([for (final s in ds) s.t], [for (final s in ds) s.d!]);
-    }
-    if (ys.length >= 2 && ys.last.t - ys.first.t >= 0.3) {
-      yawRate = _slope([for (final s in ys) s.t], [for (final s in ys) s.yaw!]);
+    double speed = 0, yaw = 0;
+    var vel = Offset.zero;
+    if (_win.length >= 3 && _win.last.t - _win.first.t >= 0.25) {
+      final ts = [for (final s in _win) s.t];
+      vel = Offset(_slope(ts, [for (final s in _win) s.pos.dx]), _slope(ts, [for (final s in _win) s.pos.dy]));
+      speed = vel.distance;
+      final hs = [
+        for (final s in _win)
+          if (s.heading != null) s
+      ];
+      if (hs.length >= 3) yaw = radToDeg(_slope([for (final s in hs) s.t], [for (final s in hs) s.heading!]));
     }
 
-    final tilt = tel.tilt?.abs();
-    MotionState state;
-    var dir = MoveDir.none;
-    if (tilt != null && tilt >= settings.fallAngleDeg) {
-      state = MotionState.fallen;
-    } else if (yawRate != null && yawRate.abs() >= settings.turnRateDps) {
-      state = MotionState.turning;
-      dir = yawRate > 0 ? MoveDir.left : MoveDir.right;
-    } else if (speed != null && speed.abs() >= settings.moveSpeedCmps) {
-      state = MotionState.moving;
-      dir = speed > 0 ? MoveDir.forward : MoveDir.backward;
-    } else if (speed != null || yawRate != null) {
-      state = MotionState.staticBalance;
-    } else {
-      // No sensor-based estimate yet: fall back to what the robot reports.
-      final fromRobot = _fromRobot(tel.motion);
-      state = fromRobot.$1;
-      dir = fromRobot.$2;
+    Offset? smoothed;
+    if (_win.isNotEmpty) {
+      final last = _win.sublist(math.max(0, _win.length - 4));
+      smoothed = last.map((s) => s.pos).reduce((a, b) => a + b) / last.length.toDouble();
     }
-    if (tilt != null && tilt >= settings.recoverAngleDeg && state != MotionState.fallen) {
-      state = MotionState.recovering;
+
+    // Noise-tolerant "last moved" time.
+    if (smoothed != null) {
+      _lastMoveT ??= t;
+      if (_anchorPos == null || (smoothed - _anchorPos!).distance >= 0.03) {
+        if (_anchorPos != null) _lastMoveT = t;
+        _anchorPos = smoothed;
+      }
+    }
+    if (unwrappedHeading != null) {
+      if (_anchorHeading == null || radToDeg((unwrappedHeading - _anchorHeading!).abs()) >= 5) {
+        if (_anchorHeading != null) _lastMoveT = t;
+        _anchorHeading = unwrappedHeading;
+      }
+    }
+
+    // Raw classification.
+    final tiltAbs = tiltDeg?.abs();
+    final visible = t - _lastVisibleT <= 0.5;
+    MotionState raw;
+    var rawDir = MoveDir.none;
+    MoveDir linearDir() {
+      final h = pose.heading ?? lastKnownHeading;
+      if (h == null) return MoveDir.none;
+      final along = vel.dx * math.cos(h) + vel.dy * math.sin(h);
+      return along >= 0 ? MoveDir.forward : MoveDir.backward;
+    }
+
+    if (tiltAbs != null && tiltAbs >= settings.fallAngleDeg) {
+      raw = MotionState.fallen;
+    } else if (tiltAbs != null && tiltAbs >= settings.recoverAngleDeg) {
+      raw = MotionState.recovering;
+      if (visible && speed >= settings.moveSpeedMps) rawDir = linearDir();
+    } else if (!visible) {
+      raw = MotionState.unknown;
+    } else if (yaw.abs() >= settings.turnRateDps && speed < 0.15) {
+      raw = MotionState.turning;
+      rawDir = yaw > 0 ? MoveDir.left : MoveDir.right;
+    } else if (speed >= settings.moveSpeedMps) {
+      raw = MotionState.moving;
+      rawDir = linearDir();
+    } else {
+      raw = MotionState.staticBalance;
+    }
+
+    // Debounce (a fall is reported immediately).
+    if (raw == MotionState.fallen) {
+      _state = raw;
+      _dir = MoveDir.none;
+      _cand = null;
+    } else if (raw == _state) {
+      _dir = rawDir;
+      _cand = null;
+    } else {
+      if (_cand != raw || _candDir != rawDir) {
+        _cand = raw;
+        _candDir = rawDir;
+        _candSince = t;
+      }
+      if (t - _candSince >= _debounce) {
+        _state = raw;
+        _dir = rawDir;
+        _cand = null;
+      }
     }
 
     return MotionSnapshot(
-      state: state,
-      dir: dir,
-      speedCmps: speed ?? 0,
-      yawRateDps: yawRate ?? 0,
-      distanceCm: tel.distanceCm,
-      yawDeg: tel.yawDeg,
-      distanceStepCm: step,
-      distanceJump: jump,
+      state: _state,
+      dir: _dir,
+      speed: speed,
+      yawRateDps: yaw,
+      position: smoothed,
+      heading: pose.heading ?? lastKnownHeading,
       stillSince: _lastMoveT,
     );
   }
-
-  static (MotionState, MoveDir) _fromRobot(String? m) => switch (m?.toLowerCase()) {
-        'fwd' || 'forward' || 'ileri' => (MotionState.moving, MoveDir.forward),
-        'back' || 'backward' || 'geri' => (MotionState.moving, MoveDir.backward),
-        'left' || 'sol' => (MotionState.turning, MoveDir.left),
-        'right' || 'sag' || 'sağ' => (MotionState.turning, MoveDir.right),
-        'idle' || 'stop' || 'dur' => (MotionState.staticBalance, MoveDir.none),
-        _ => (MotionState.unknown, MoveDir.none),
-      };
 
   static double _slope(List<double> x, List<double> y) {
     final n = x.length;

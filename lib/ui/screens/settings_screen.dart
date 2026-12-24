@@ -37,17 +37,23 @@ class SettingsScreen extends StatelessWidget {
             slider('Toparlanma eşiği', '°', s.recoverAngleDeg, 3, 20, 17,
                 (v) => store.update(s.copyWith(recoverAngleDeg: v)),
                 help: 'Bu açının üstünde robot "toparlanıyor" gösterilir.'),
-            slider('İstasyon mesafesi', 'cm', s.dockDistanceCm, 2, 40, 38,
-                (v) => store.update(s.copyWith(dockDistanceCm: v)),
-                help: 'Mesafe sensörü bu değerin altındaysa robot istasyonda kabul edilir.'),
-            slider('Hareket eşiği', 'cm/s', s.moveSpeedCmps, 1, 15, 14,
-                (v) => store.update(s.copyWith(moveSpeedCmps: v))),
-            slider('Dönüş eşiği', '°/s', s.turnRateDps, 5, 60, 55, (v) => store.update(s.copyWith(turnRateDps: v))),
+            slider('Şarj konumu toleransı', 'cm', s.stationRadiusM * 100, 2, 20, 18,
+                (v) => store.update(s.copyWith(stationRadiusM: v / 100)),
+                help: 'Robot kodu, kurulumda kaydedilen şarj konumuna bu kadar yakınsa robot istasyonda kabul edilir.'),
+            slider('Hareket eşiği (kamera)', 'cm/s', s.moveSpeedMps * 100, 2, 20, 18,
+                (v) => store.update(s.copyWith(moveSpeedMps: v / 100))),
+            slider('Dönüş eşiği (kamera)', '°/s', s.turnRateDps, 5, 60, 55, (v) => store.update(s.copyWith(turnRateDps: v))),
             SwitchListTile(
-              title: const Text('Mesafe sensörü öne bakıyor'),
-              subtitle: const Text('Kapalıysa sensör arkaya bakar kabul edilir.'),
-              value: s.sensorFacesFront,
-              onChanged: (v) => store.update(s.copyWith(sensorFacesFront: v)),
+              title: const Text('Testi videoya kaydet'),
+              subtitle: const Text('Test boyunca kamera görüntüsü kayda eklenir ve özeti (SHA-256) mühürlenir.'),
+              value: s.recordVideo,
+              onChanged: (v) => store.update(s.copyWith(recordVideo: v)),
+            ),
+            SwitchListTile(
+              title: const Text('Yüksek çözünürlük'),
+              subtitle: const Text('Kameranın en yüksek çözünürlüğü (normalde 1080p). Küçük QR kodları uzaktan daha iyi okunur; telefon yavaşlarsa kapatın.'),
+              value: s.highResolution,
+              onChanged: (v) => store.update(s.copyWith(highResolution: v)),
             ),
             TextButton(onPressed: () => store.update(const AppSettings()), child: const Text('Varsayılanlara dön')),
           ]),
@@ -80,13 +86,13 @@ class SettingsScreen extends StatelessWidget {
                 '{"t":"ping","seq":17}          her saniye\n'
                 '{"t":"cmd","c":"fwd"}          fwd|back|left|right|stop|dock\n'
                 '{"t":"test","ev":"start",...}  bilgi amaçlı\n\n'
-                'Robot → uygulama (her ping için; tercihen 5 Hz)\n'
-                '{"t":"tel","seq":17,"bat":82,"chg":0,\n'
-                ' "tilt":-2.4,"dist":143.5,"ir":2,\n'
-                ' "yaw":12.5,"mot":"fwd","box":1}\n\n'
-                'dist: mesafe sensörü (cm)\n'
-                'ir:   38 kHz alıcı, 0=yok 1=sol 2=orta 4=sağ\n'
-                'yaw:  IMU yön açısı (°, sola +)\n'
+                'Robot → uygulama (her ping için, en az 1 Hz)\n'
+                '{"t":"tel","seq":17,"bat":82,"chg":0,"tilt":-2.4}\n\n'
+                'bat:  pil seviyesi (%)\n'
+                'chg:  şarj oluyor mu (0/1)\n'
+                'tilt: eğim açısı (°)\n'
+                'Hareket, yön, mesafe, konum ve eğim test sırasında\n'
+                'telefon kamerasıyla (QR kodu) ölçülür.\n'
                 'Her mesaj tek satır JSON, sonunda \\n.\n'
                 'Manuel komut 500 ms gelmezse robot durmalıdır.',
                 style: TextStyle(fontFamily: 'monospace', fontSize: 12),
