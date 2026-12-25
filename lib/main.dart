@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'link/robot_link.dart';
-import 'models/calibration.dart';
 import 'models/settings.dart';
 import 'storage/record_store.dart';
 import 'ui/shell.dart';
@@ -18,13 +17,11 @@ Future<void> main() async {
   final records = RecordStore();
   await records.init();
   final settings = SettingsStore(prefs);
-  final calibration = CalibrationStore(prefs);
   final link = RobotLink(prefs)..applySettings(settings.value);
   settings.addListener(() => link.applySettings(settings.value));
   runApp(MultiProvider(
     providers: [
       ChangeNotifierProvider.value(value: settings),
-      ChangeNotifierProvider.value(value: calibration),
       ChangeNotifierProvider.value(value: link),
       ChangeNotifierProvider.value(value: records),
     ],

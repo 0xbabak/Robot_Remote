@@ -25,7 +25,7 @@ class _AppShellState extends State<AppShell> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Bağlantı kesilsin mi?'),
-        content: Text('${link.config?.summary ?? 'Robot'} ile bağlantı kapatılır. Robota DUR komutu gönderilir.'),
+        content: Text('${link.config?.summary ?? 'Robot'} ile bağlantı kapatılır.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Vazgeç')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Bağlantıyı kes')),
@@ -33,7 +33,6 @@ class _AppShellState extends State<AppShell> {
       ),
     );
     if (ok != true) return;
-    await link.command('stop');
     await link.disconnect();
   }
   static const _titles = ['Robot Paneli', 'Manuel Kontrol', 'Testler'];

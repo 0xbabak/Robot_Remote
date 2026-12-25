@@ -1,9 +1,8 @@
 import 'dart:math' as math;
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, Size;
 
-import '../models/calibration.dart';
 import '../models/settings.dart';
-import '../vision/qr_geometry.dart';
+import '../vision/marker_geometry.dart';
 
 enum MotionState { unknown, staticBalance, moving, turning, recovering, fallen }
 
@@ -32,10 +31,8 @@ extension MoveDirText on MoveDir {
 
 /// Text for one entry of a test's event log (state changes and named events).
 String eventLabel(Map<String, dynamic> e) => switch (e['event']) {
-      'box_drop' => 'KUTU DÜŞTÜ',
       'charge_start' => 'ŞARJ BAŞLADI',
       'latched' => 'İSTASYONA KENETLENDİ',
-      'dock_request' => 'OTONOM YERLEŞME KOMUTU GÖNDERİLDİ',
       final String other => other,
       _ => MotionState.values.asNameMap()[e['state']]?.label ?? '—',
     };
@@ -58,68 +55,146 @@ double wrapAngle(double a) {
 
 double radToDeg(double r) => r * 180 / math.pi;
 
-/// Robot state measured by the phone camera for one frame (side view, QR codes).
+/// Robot state measured by the phone camera for one frame (ArUco markers on top).
 class RobotPose {
   const RobotPose({
     required this.t,
     this.robotCorners,
     this.stationCorners,
+    this.boxCorners,
     this.position,
     this.heading,
     this.tiltDeg,
-    this.boxPos,
+    this.distanceM,
   });
 
   /// Seconds since the test started.
   final double t;
 
-  /// Normalised corners of the robot / station codes (for the overlay).
-  final List<Offset>? robotCorners, stationCorners;
+  /// Normalised corners of the robot / station / medicine box markers (for the overlay).
+  final List<Offset>? robotCorners, stationCorners, boxCorners;
 
-  /// Robot position along the floor in metres from the station code (y is always 0 in
-  /// the side view: motion towards or away from the camera is not measured).
+  /// Robot position on the floor in metres, relative to the station marker (or, when the
+  /// station has not been seen, to where the robot was first seen).
   final Offset? position;
 
-  /// Direction of the robot's front: 0 = image-right, π = image-left.
+  /// Direction of the robot's front on the floor, radians, counter-clockwise seen from above.
   final double? heading;
 
-  /// Tilt measured from the rotation of the robot code, degrees.
+  /// Forward lean of the robot from its top marker, degrees (positive = towards its front).
   final double? tiltDeg;
 
-  /// Position of the medicine box (not tracked yet).
-  final Offset? boxPos;
+  /// Camera-to-robot-marker distance, metres.
+  final double? distanceM;
 
   bool get visible => position != null;
   bool get stationVisible => stationCorners != null;
+  bool get boxVisible => boxCorners != null;
 
   Offset? get centerImg =>
       robotCorners == null ? null : robotCorners!.reduce((a, b) => a + b) / robotCorners!.length.toDouble();
+}
 
-  /// Builds the pose from the codes found in one frame.
-  static RobotPose fromQr(double t, Map<QrRole, QrSighting> found, Calibration c, ScaleFilter scale) {
-    final robot = found[QrRole.robot];
-    final station = found[QrRole.station];
-    final view = c.sideView;
+/// Turns marker sightings into floor measurements, frame by frame, with light smoothing.
+/// No setup is needed: the marker IDs and sizes are fixed ([MarkerIds]) and the floor is
+/// taken from the station marker lying flat on the station.
+class MarkerPoseEstimator {
+  MarkerPoseEstimator();
+
+  final _heading = AngleFilter(0.4);
+  Offset? _pos;
+  double? _tilt;
+  double _lastSeen = -1e9;
+
+  /// Station marker corners, smoothed over all frames (the station does not move).
+  List<Offset>? _station;
+  Size? _stationFrame;
+  FloorFrame? _floor;
+  bool _floorFromStation = false;
+
+  /// Station marker corners as currently smoothed, normalised (for the overlay).
+  List<Offset>? get stationCorners => _station == null || _stationFrame == null
+      ? null
+      : [for (final c in _station!) Offset(c.dx / _stationFrame!.width, c.dy / _stationFrame!.height)];
+
+  bool get hasStation => _station != null;
+
+  /// Whether positions are relative to the station marker.
+  bool get floorFromStation => _floorFromStation;
+
+  /// Picks the floor again at the next robot sighting (call at the start of a test, so that
+  /// one floor is used for the whole test).
+  void resetFloor() {
+    _floor = null;
+    _floorFromStation = false;
+    _pos = null;
+  }
+
+  void _addStation(MarkerSighting s) {
+    if (_station == null || _stationFrame != s.frame) {
+      _station = s.corners;
+      _stationFrame = s.frame;
+    } else {
+      _station = [for (var i = 0; i < 4; i++) Offset.lerp(_station![i], s.corners[i], 0.15)!];
+    }
+    if (_floorFromStation) _floor = _stationFloor();
+  }
+
+  FloorFrame? _stationFloor() {
+    final p = _station == null
+        ? null
+        : poseFromSquare(_station!, MarkerIds.stationSizeM, Intrinsics.forFrame(_stationFrame!));
+    return p == null ? null : FloorFrame.ofStation(p);
+  }
+
+  RobotPose update(double t, Map<MarkerRole, MarkerSighting> found) {
+    final robot = found[MarkerRole.robot];
+    final station = found[MarkerRole.station];
+    if (station != null) _addStation(station);
     Offset? pos;
-    double? tilt;
+    double? heading, tilt, dist;
     if (robot != null) {
-      // The remembered station position keeps the origin fixed through the whole test;
-      // the live station code is used only when nothing was remembered.
-      final stationPx = c.stationCenter != null
-          ? Offset(c.stationCenter!.dx * robot.frame.width, c.stationCenter!.dy * robot.frame.height)
-          : station?.center;
-      final mpp = scale.update(view.scale(robot));
-      // Without a station code the picture's left edge is the origin (distances still work).
-      pos = Offset(view.positionM(robot, stationPx ?? Offset.zero, metresPerPx: mpp), 0);
-      tilt = view.tiltDeg(robot, station: station);
+      final k = Intrinsics.forFrame(robot.frame);
+      if (_floor == null) {
+        final sf = _stationFloor();
+        if (sf != null) {
+          _floor = sf;
+          _floorFromStation = true;
+        } else {
+          // No station yet: up from the robot's own marker (it stands upright at the start),
+          // origin where it is now.
+          final free = poseFromSquare(robot.corners, MarkerIds.robotSizeM, k);
+          if (free != null) {
+            _floor = FloorFrame.fromUp(free.t, free.zAxis);
+          }
+        }
+      }
+      final m = _floor?.measure(robot.corners, MarkerIds.robotSizeM, k,
+          priorLeanDeg: t - _lastSeen > 0.5 ? 0 : (_tilt ?? 0));
+      if (m != null) {
+        if (t - _lastSeen > 0.5) {
+          _pos = null;
+          _tilt = null;
+          _heading.reset();
+        }
+        _lastSeen = t;
+        _pos = _pos == null ? m.position : Offset.lerp(_pos, m.position, 0.5);
+        _tilt = _tilt == null ? m.tiltDeg : _tilt! + (m.tiltDeg - _tilt!) * 0.5;
+        pos = _pos;
+        heading = _heading.update(m.heading);
+        tilt = _tilt;
+        dist = m.distanceM;
+      }
     }
     return RobotPose(
       t: t,
       robotCorners: robot?.normalised,
       stationCorners: station?.normalised,
+      boxCorners: found[MarkerRole.box]?.normalised,
       position: pos,
-      heading: robot == null ? null : view.heading,
+      heading: heading,
       tiltDeg: tilt,
+      distanceM: dist,
     );
   }
 }
@@ -146,7 +221,7 @@ class MotionSnapshot {
   final Offset? position;
   final double? heading;
 
-  /// Time of the last real movement (≥ 3 cm or ≥ 5°). When the robot is static this is
+  /// Time of the last real movement (≥ 3 cm or ≥ 8°). When the robot is static this is
   /// the moment it actually stopped; the speed window itself lags by a fraction of a second.
   final double? stillSince;
 }
@@ -228,7 +303,7 @@ class MotionAnalyzer {
       }
     }
     if (unwrappedHeading != null) {
-      if (_anchorHeading == null || radToDeg((unwrappedHeading - _anchorHeading!).abs()) >= 5) {
+      if (_anchorHeading == null || radToDeg((unwrappedHeading - _anchorHeading!).abs()) >= 8) {
         if (_anchorHeading != null) _lastMoveT = t;
         _anchorHeading = unwrappedHeading;
       }

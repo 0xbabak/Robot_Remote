@@ -185,7 +185,8 @@ class RobotLink extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Drive command: fwd, back, left, right, stop or dock.
+  /// Drive command: fwd, back, left or right, repeated while a key is held. There is no
+  /// stop command: the robot stops by itself when commands stop arriving.
   Future<void> command(String c) => send({'t': 'cmd', 'c': c});
 
   void applySettings(AppSettings s) {

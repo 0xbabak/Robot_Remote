@@ -5,12 +5,12 @@ import 'dart:ui' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:robot_monitor/analysis/motion.dart';
 import 'package:robot_monitor/eval/evaluator.dart';
-import 'package:robot_monitor/models/calibration.dart';
 import 'package:robot_monitor/models/settings.dart';
 import 'package:robot_monitor/models/task.dart';
 import 'package:robot_monitor/models/telemetry.dart';
 import 'package:robot_monitor/storage/record_store.dart';
-import 'package:robot_monitor/vision/qr_geometry.dart';
+import 'package:robot_monitor/vision/aruco_tracker.dart';
+import 'package:robot_monitor/vision/marker_geometry.dart';
 
 /// Simulates the camera (15 fps poses, ±5 mm jitter) and the robot (1 Hz charge/tilt/battery)
 /// and feeds both into an evaluator exactly like the test screen does.
@@ -19,16 +19,13 @@ class Sim {
     TaskType task, {
     ExpectedMove? expected,
     Offset? station,
-    bool box = false,
     this.fps = 15,
-  })  : boxOn = box,
-        cameraTilt = task == TaskType.charging || task == TaskType.integrated,
+  })  : cameraTilt = task == TaskType.charging || task == TaskType.integrated,
         eval = TaskEvaluator(
           task: task,
           settings: const AppSettings(),
           expected: expected,
           stationFloor: station,
-          boxMarkerConfigured: box,
           headingMarkersConfigured: true,
         ),
         analyzer = MotionAnalyzer(const AppSettings());
@@ -39,9 +36,8 @@ class Sim {
   double t = 0;
   Offset pos = const Offset(1.0, 0.5);
   double heading = math.pi / 2; // facing away from the camera
-  bool boxOn;
 
-  /// Tilt read by the camera from the robot code (camera-only tasks); otherwise from the robot.
+  /// Tilt read by the camera from the robot marker (camera-only tasks); otherwise from the robot.
   bool cameraTilt;
   bool visible = true;
   double tilt = 0.5;
@@ -66,7 +62,6 @@ class Sim {
         position: visible ? pos + jitter : null,
         heading: visible ? heading : null,
         tiltDeg: visible && cameraTilt ? tilt : null,
-        boxPos: visible && boxOn ? pos + const Offset(0.02, 0) : null,
       );
       if (t >= _nextTel - 1e-9) {
         eval.addTelemetry(t, Telemetry(receivedAt: DateTime.now(), battery: bat, charging: chg, tilt: tilt));
@@ -87,14 +82,13 @@ bool crit(EvalResult r, String prefix) => r.criteria.firstWhere((c) => c.label.s
 void main() {
   group('Telemetry parsing', () {
     test('JSON line with sensor fields', () {
-      final t = Telemetry.tryParse('{"t":"tel","bat":82,"chg":1,"tilt":-2.4,"dist":143.5,"ir":6,"yaw":12,"box":1,"seq":4}', DateTime.now())!;
+      final t = Telemetry.tryParse('{"t":"tel","bat":82,"chg":1,"tilt":-2.4,"dist":143.5,"ir":6,"yaw":12,"seq":4}', DateTime.now())!;
       expect(t.battery, 82);
       expect(t.charging, isTrue);
       expect(t.tilt, -2.4);
       expect(t.distanceCm, 143.5);
       expect(t.irCentered, isTrue);
       expect(t.irText, 'Orta+Sağ');
-      expect(t.boxPresent, isTrue);
       expect(t.seq, 4);
     });
 
@@ -114,70 +108,168 @@ void main() {
   });
 
 
-  group('QR side view', () {
-    // Square code in image pixels (y down), rotated clockwise by [deg] (top leans right).
-    QrSighting square(QrRole role, Offset c, double side, {double deg = 0}) {
-      final a = deg * math.pi / 180;
-      Offset rot(Offset v) => Offset(v.dx * math.cos(a) - v.dy * math.sin(a), v.dx * math.sin(a) + v.dy * math.cos(a));
-      final h = side / 2;
-      return QrSighting(role, [
-        c + rot(Offset(-h, -h)),
-        c + rot(Offset(h, -h)),
-        c + rot(Offset(h, h)),
-        c + rot(Offset(-h, h)),
-      ], const Size(1920, 1080));
+  group('ArUco markers on top, camera looking down', () {
+    const frame = Size(1920, 1080);
+    const k = Intrinsics(0.77 * 1920, 960, 540);
+    const deg = math.pi / 180;
+
+    // World: X right, Y away from the camera, Z up. Phone 1.2 m above the floor, a little to
+    // the side, tilted 50° down.
+    const camAt = V3(0, 0, 1.2);
+    const pitch = 50 * deg;
+    const cx = V3(1, 0, 0);
+    final cz = V3(0, math.cos(pitch), -math.sin(pitch));
+    final cy = cz.cross(cx); // image down
+    V3 toCam(V3 w) {
+      final d = w - camAt;
+      return V3(d.dot(cx), d.dot(cy), d.dot(cz));
     }
 
-    test('only our own payloads are accepted', () {
-      expect(roleOfPayload(QrCodes.robot), QrRole.robot);
-      expect(roleOfPayload(QrCodes.station), QrRole.station);
-      expect(roleOfPayload('YTU-CDTP-5A-ROBOT'), isNull);
-      expect(roleOfPayload('https://example.com'), isNull);
-      expect(roleOfPayload(null), isNull);
+    V3 dirToCam(V3 w) => V3(w.dot(cx), w.dot(cy), w.dot(cz));
+
+    const up = V3(0, 0, 1);
+    // Station marker flat on the station top (15 cm high), turned 15° on the station.
+    const stationYaw = 15 * deg;
+    final sRight = V3(math.cos(stationYaw), math.sin(stationYaw), 0);
+    final sFwd = up.cross(sRight);
+    const stationAt = V3(-0.2, 0.9, 0.15);
+
+    MarkerSighting square(MarkerRole role, V3 centre, V3 x, V3 y, double size, {math.Random? noise}) {
+      final h = size / 2;
+      final pts = [centre - x * h + y * h, centre + x * h + y * h, centre + x * h - y * h, centre - x * h - y * h];
+      return MarkerSighting(role, [
+        for (final p in pts)
+          k.project(toCam(p)) +
+              (noise == null ? Offset.zero : Offset(noise.nextDouble() - 0.5, noise.nextDouble() - 0.5)),
+      ], frame);
+    }
+
+    MarkerSighting station({math.Random? noise}) =>
+        square(MarkerRole.station, stationAt, sRight, sFwd, MarkerIds.stationSizeM, noise: noise);
+
+    /// Top marker of a robot at floor point [at] (metres, station frame), heading [hDeg]
+    /// (station frame, CCW from above) and leaning forward by [tiltDeg]; its top is 12 cm
+    /// higher than the station top.
+    MarkerSighting robot(Offset at, double hDeg, double tiltDeg, {math.Random? noise, double size = 0.05}) {
+      final h = hDeg * deg, a = tiltDeg * deg;
+      final f = sRight * math.cos(h) + sFwd * math.sin(h);
+      final y = f * math.cos(a) - up * math.sin(a);
+      final x = f.cross(up);
+      final centre = stationAt + sRight * at.dx + sFwd * at.dy + up * 0.12;
+      return square(MarkerRole.robot, centre, x, y, size, noise: noise);
+    }
+
+    test('only our own three IDs are used', () {
+      expect(roleOfId(917), MarkerRole.robot);
+      expect(roleOfId(918), MarkerRole.station);
+      expect(roleOfId(919), MarkerRole.box);
+      expect(roleOfId(0), isNull);
+      expect(roleOfId(23), isNull);
+      final all = MarkerIds.bits.values.map((b) => b.toString()).toSet();
+      expect(all.length, 3);
+      for (final b in MarkerIds.bits.values) {
+        expect(b.length, 5);
+        expect(b.every((r) => r.length == 5), isTrue);
+      }
     });
 
-    test('size and rotation of a code', () {
-      final s = square(QrRole.robot, const Offset(500, 500), 100, deg: 10);
-      expect(s.sidePx, closeTo(100, 1e-6));
-      expect(s.uprightAngleDeg, closeTo(10, 1e-6));
-      expect(s.center.dx, closeTo(500, 1e-6));
+    test('raw sensor points are turned upright', () {
+      // 1920×1080 sensor, image turned 90° clockwise → 1080×1920 upright.
+      expect(uprightPoint(0, 0, 90, 1920, 1080), const Offset(1080, 0));
+      expect(uprightPoint(1920, 1080, 90, 1920, 1080), const Offset(0, 1920));
+      expect(uprightPoint(100, 50, 180, 1920, 1080), const Offset(1820, 1030));
+      expect(uprightPoint(100, 50, 270, 1920, 1080), const Offset(50, 1820));
+      expect(uprightPoint(100, 50, 0, 1920, 1080), const Offset(100, 50));
     });
 
-    test('distance uses the code size as the ruler', () {
-      const v = SideView(qrSizeM: 0.045, forwardIsRight: true);
-      final robot = square(QrRole.robot, const Offset(1100, 600), 90); // 0.5 mm per px
-      expect(v.positionM(robot, const Offset(700, 600)), closeTo(0.2, 1e-9));
+    test('pose of the flat station marker is recovered exactly', () {
+      final p = poseFromSquare(station().corners, MarkerIds.stationSizeM, k)!;
+      expect((p.t - toCam(stationAt)).length, lessThan(1e-6));
+      expect((p.zAxis - dirToCam(up)).length, lessThan(1e-6)); // its face points up
+      expect((p.yAxis - dirToCam(sFwd)).length, lessThan(1e-6));
     });
 
-    test('tilt is measured against the level station code, signed by the robot front', () {
-      final station = square(QrRole.station, const Offset(300, 700), 90, deg: 2); // phone rolled 2°
-      final robot = square(QrRole.robot, const Offset(900, 600), 90, deg: 12);
-      expect(const SideView(qrSizeM: 0.045, forwardIsRight: true).tiltDeg(robot, station: station), closeTo(10, 1e-6));
-      expect(const SideView(qrSizeM: 0.045, forwardIsRight: false).tiltDeg(robot, station: station), closeTo(-10, 1e-6));
-      expect(
-          const SideView(qrSizeM: 0.045, forwardIsRight: true, tiltOffsetDeg: 1.5).tiltDeg(robot, station: station),
-          closeTo(8.5, 1e-6));
+    for (final c in [
+      (at: const Offset(0.5, 0.1), h: 0.0, tilt: 0.0),
+      (at: const Offset(0.2, -0.3), h: 90.0, tilt: 6.0),
+      (at: const Offset(-0.1, 0.4), h: 180.0, tilt: -10.0),
+      (at: const Offset(0.8, -0.2), h: -135.0, tilt: 3.0),
+    ]) {
+      test('floor position, heading and tilt: ${c.at}, ${c.h}°, tilt ${c.tilt}°', () {
+        final floor = FloorFrame.ofStation(poseFromSquare(station().corners, MarkerIds.stationSizeM, k)!);
+        final rp = poseFromSquare(robot(c.at, c.h, c.tilt).corners, 0.05, k)!;
+        final m = floor.robot(rp);
+        expect(m.position.dx, closeTo(c.at.dx, 1e-6));
+        expect(m.position.dy, closeTo(c.at.dy, 1e-6));
+        expect(wrapAngle(m.heading - c.h * deg).abs(), lessThan(1e-5));
+        expect(m.tiltDeg, closeTo(c.tilt, 1e-4));
+        // The constrained fit used on live frames agrees with the exact pose.
+        final u = floor.measure(robot(c.at, c.h, c.tilt).corners, 0.05, k, priorLeanDeg: c.tilt)!;
+        expect((u.position - c.at).distance, lessThan(1e-3));
+        expect(radToDeg(wrapAngle(u.heading - c.h * deg)).abs(), lessThan(0.05));
+        expect(u.tiltDeg, closeTo(c.tilt, 0.05));
+      });
+    }
+
+    test('with ±0.5 px corner noise the pose stays usable', () {
+      final rnd = math.Random(7);
+      final floor = FloorFrame.ofStation(poseFromSquare(station().corners, MarkerIds.stationSizeM, k)!);
+      for (final c in [
+        (at: const Offset(0.3, 0.1), h: 20.0),
+        (at: const Offset(-0.1, 0.4), h: -45.0),
+        (at: const Offset(0.9, 0.5), h: 120.0),
+        (at: const Offset(0.2, -0.3), h: 180.0),
+      ]) {
+        var maxPos = 0.0, maxHead = 0.0, maxTilt = 0.0;
+        var prior = 0.0; // as in the estimator: the previous frame's lean
+        for (var i = 0; i < 100; i++) {
+          final m = floor.measure(robot(c.at, c.h, 2, noise: rnd).corners, 0.05, k, priorLeanDeg: prior)!;
+          prior = m.tiltDeg;
+          maxPos = math.max(maxPos, (m.position - c.at).distance);
+          maxHead = math.max(maxHead, radToDeg(wrapAngle(m.heading - c.h * deg)).abs());
+          maxTilt = math.max(maxTilt, (m.tiltDeg - 2).abs());
+        }
+        // Single-frame worst case; the estimator smooths across frames on top of this.
+        expect(maxPos, lessThan(0.025), reason: 'position at ${c.at}');
+        expect(maxHead, lessThan(5), reason: 'heading at ${c.h}°');
+        expect(maxTilt, lessThan(4), reason: 'tilt at ${c.h}°');
+      }
     });
 
-    test('pose from one frame', () {
-      const cal = Calibration(qrSizeM: 0.045, forwardIsRight: false, stationCenter: Offset(0.25, 0.6));
-      final found = {
-        QrRole.robot: square(QrRole.robot, const Offset(1200, 600), 90),
-        QrRole.station: square(QrRole.station, const Offset(480, 648), 90),
-      };
-      final pose = RobotPose.fromQr(1.0, found, cal, ScaleFilter());
-      expect(pose.visible, isTrue);
-      expect(pose.stationVisible, isTrue);
-      expect(pose.position!.dx, closeTo((1200 - 480) * 0.0005, 1e-9));
-      expect(pose.heading, closeTo(math.pi, 1e-9));
-      expect(pose.tiltDeg, closeTo(0, 1e-9));
-      expect(RobotPose.fromQr(1.0, const {}, cal, ScaleFilter()).visible, isFalse);
+    test('estimator: floor from the station, a full 90° turn is seen, box marker shown', () {
+      final est = MarkerPoseEstimator();
+      final box = square(MarkerRole.box, stationAt + sRight * 0.3 + sFwd * 0.2 + up * 0.17, sRight, sFwd,
+          MarkerIds.boxSizeM);
+      RobotPose? first, last;
+      for (var i = 0; i <= 30; i++) {
+        final pose = est.update(i / 15, {
+          MarkerRole.station: station(),
+          MarkerRole.robot: robot(const Offset(0.3, 0.2), 3.0 * i, 0),
+          MarkerRole.box: box,
+        });
+        first ??= pose;
+        last = pose;
+      }
+      expect(est.floorFromStation, isTrue);
+      expect(first!.visible && first.boxVisible && first.stationVisible, isTrue);
+      expect((last!.position! - const Offset(0.3, 0.2)).distance, lessThan(1e-3));
+      expect(radToDeg(first.heading!), closeTo(0, 0.1));
+      // the smoothed heading trails a 45°/s turn by ≈ 4.5°
+      expect(radToDeg(last.heading!), closeTo(90, 6));
+      expect(last.tiltDeg, closeTo(0, 0.1));
+      expect(est.update(3.0, const {}).visible, isFalse);
     });
 
-    test('a 180° turned phone keeps the code orientation', () {
-      final s = square(QrRole.robot, const Offset(500, 400), 100, deg: 5).rotated180();
-      expect(s.center, const Offset(1420, 680));
-      expect(s.uprightAngleDeg, closeTo(5 - 180, 1e-6));
+    test('estimator without the station: positions from where the robot started', () {
+      final est = MarkerPoseEstimator();
+      final a = est.update(0, {MarkerRole.robot: robot(const Offset(0.1, 0.1), 30, 0)});
+      expect(a.position!.distance, lessThan(1e-3));
+      Offset? p;
+      for (var i = 1; i <= 10; i++) {
+        p = est.update(i / 15, {MarkerRole.robot: robot(const Offset(0.6, 0.1), 30, 0)}).position;
+      }
+      expect(est.floorFromStation, isFalse);
+      expect(p!.distance, closeTo(0.5, 2e-3));
     });
   });
 
@@ -243,7 +335,7 @@ void main() {
     test('robot not visible to the camera fails', () {
       final s = Sim(TaskType.staticBalance)..visible = false;
       s.run(31);
-      expect(crit(s.finish(), 'Robot QR kodu'), isFalse);
+      expect(crit(s.finish(), 'Robot işaretçisi'), isFalse);
     });
   });
 
@@ -345,7 +437,7 @@ void main() {
       expect(crit(s.finish(), 'İstasyona kenetlendi'), isFalse);
     });
 
-    test('no charging position saved fails', () {
+    test('station marker never seen fails', () {
       final s = Sim(TaskType.charging)..run(3);
       expect(crit(s.finish(), 'İstasyona kenetlendi'), isFalse);
     });
@@ -389,7 +481,6 @@ void main() {
 
   test('event log labels never crash on new event types', () {
     expect(eventLabel({'t': 1, 'event': 'latched'}), 'İSTASYONA KENETLENDİ');
-    expect(eventLabel({'t': 1, 'event': 'dock_request'}), contains('OTONOM'));
     expect(eventLabel({'t': 1, 'state': 'moving', 'dir': 'forward'}), 'Hareket ediyor');
     expect(eventDirLabel({'t': 1, 'state': 'moving', 'dir': 'forward'}), 'İleri');
     expect(eventLabel({'t': 1, 'event': 'something_new'}), 'something_new');

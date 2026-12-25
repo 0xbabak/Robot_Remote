@@ -8,9 +8,9 @@ import '../../link/robot_link.dart';
 import '../shell.dart';
 import '../widgets/common.dart';
 
-/// Hold-to-drive control pad. While a direction is held the command is repeated
-/// every 200 ms; releasing sends "stop". The robot should stop by itself if no
-/// command arrives for ~500 ms (safety watchdog on the robot side).
+/// Hold-to-drive control pad. While a direction is held the command is repeated every
+/// 200 ms; releasing simply stops sending. The robot stops by itself when no command
+/// arrives for ~500 ms (there is no separate stop command).
 class ControlTab extends StatefulWidget {
   const ControlTab({super.key});
 
@@ -36,14 +36,6 @@ class _ControlTabState extends State<ControlTab> {
     _repeat?.cancel();
     _repeat = null;
     setState(() => _active = null);
-    context.read<RobotLink>().command('stop');
-  }
-
-  void _stop() {
-    HapticFeedback.heavyImpact();
-    _repeat?.cancel();
-    setState(() => _active = null);
-    context.read<RobotLink>().command('stop');
   }
 
   @override
@@ -80,41 +72,15 @@ class _ControlTabState extends State<ControlTab> {
             Align(alignment: Alignment.bottomCenter, child: _pad('back', Icons.keyboard_arrow_down_rounded, 'Geri')),
             Align(alignment: Alignment.centerLeft, child: _pad('left', Icons.rotate_left_rounded, 'Sola dön')),
             Align(alignment: Alignment.centerRight, child: _pad('right', Icons.rotate_right_rounded, 'Sağa dön')),
-            Align(
-              alignment: Alignment.center,
-              child: SizedBox(
-                width: 92,
-                height: 92,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(backgroundColor: failColor, shape: const CircleBorder(), padding: EdgeInsets.zero),
-                  onPressed: _stop,
-                  child: const Text('DUR', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-                ),
-              ),
-            ),
           ]),
         ),
       ),
       const SizedBox(height: 8),
       Center(
-        child: Text(_active == null ? 'Sürmek için yön tuşuna basılı tutun' : 'Komut gönderiliyor…',
+        child: Text(_active == null ? 'Sürmek için yön tuşuna basılı tutun; bırakınca robot durur' : 'Komut gönderiliyor…',
             style: t.textTheme.bodySmall),
       ),
-      const SizedBox(height: 20),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: FilledButton.tonalIcon(
-          style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-          icon: const Icon(Icons.ev_station),
-          label: const Text('İstasyona git (otonom şarj)', style: TextStyle(fontSize: 16)),
-          onPressed: tel?.charging == true
-              ? null
-              : () {
-                  HapticFeedback.mediumImpact();
-                  link.command('dock');
-                },
-        ),
-      ),
+      const SizedBox(height: 4),
       Padding(
         padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

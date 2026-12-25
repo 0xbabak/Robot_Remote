@@ -9,7 +9,7 @@ class AppSettings {
   const AppSettings({
     this.fallAngleDeg = 36,
     this.recoverAngleDeg = 8,
-    this.stationRadiusM = 0.06,
+    this.stationRadiusM = 0.20,
     this.moveSpeedMps = 0.06,
     this.turnRateDps = 25,
     this.recordVideo = true,
@@ -88,7 +88,7 @@ class SettingsStore extends ChangeNotifier {
     }
   }
 
-  static const _key = 'settings.v4';
+  static const _key = 'settings.v5';
   final SharedPreferences _prefs;
   AppSettings _value = const AppSettings();
 

@@ -11,24 +11,22 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../analysis/motion.dart';
 import '../../eval/evaluator.dart';
 import '../../link/robot_link.dart';
-import '../../models/calibration.dart';
 import '../../models/settings.dart';
 import '../../models/task.dart';
 import '../../models/telemetry.dart';
 import '../../storage/record_store.dart';
 import '../../vision/camera_session.dart';
-import '../../vision/qr_geometry.dart';
-import '../../vision/qr_tracker.dart';
+import '../../vision/aruco_tracker.dart';
+import '../../vision/marker_geometry.dart';
 import '../widgets/common.dart';
 import '../widgets/tracking_overlay.dart';
-import 'calibration_screen.dart';
 import 'connect_screen.dart';
 import 'result_screen.dart';
 
 enum _Phase { ready, running, finishing }
 
-/// One test (spec 5.2 / Ö4): the fixed phone camera watches the robot's QR code from the
-/// side; the robot sends charge, tilt and battery. "Testi Başlat" stamps the start time and starts the video;
+/// One test (spec 5.2 / Ö4): the fixed phone camera looks down at the ArUco markers on top
+/// of the robot, the medicine box and the station; the robot sends charge, tilt and battery. "Testi Başlat" stamps the start time and starts the video;
 /// motion and direction are detected from the camera and shown live; the test ends with
 /// "Testi Bitir" or its automatic end condition, is evaluated, and is sealed as a record.
 class TestRunScreen extends StatefulWidget {
@@ -43,10 +41,9 @@ class _TestRunScreenState extends State<TestRunScreen> {
   late final RobotLink _link;
   late final AppSettings _settings;
   late final RecordStore _store;
-  late Calibration _cal;
   CameraSession _cam = CameraSession();
-  final _qr = QrTracker();
-  final _scale = ScaleFilter();
+  final _tracker = ArucoTracker();
+  final _est = MarkerPoseEstimator();
 
   _Phase _phase = _Phase.ready;
   ExpectedMove _expected = ExpectedMove.forward;
@@ -57,8 +54,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
   MotionAnalyzer _analyzer = MotionAnalyzer(const AppSettings());
   MotionSnapshot _motion = const MotionSnapshot();
   RobotPose? _pose;
-  double? _lastSeenT, _lastStationT;
-  int _dockRequests = 0;
+  double? _lastSeenT, _lastStationT, _lastBoxT;
   final _clock = Stopwatch()..start();
   StreamSubscription<Telemetry>? _sub;
   Timer? _ticker;
@@ -73,7 +69,6 @@ class _TestRunScreenState extends State<TestRunScreen> {
     _link = context.read<RobotLink>();
     _settings = context.read<SettingsStore>().value;
     _store = context.read<RecordStore>();
-    _cal = context.read<CalibrationStore>().value;
     _analyzer = MotionAnalyzer(_settings);
     _sub = _link.telemetryStream.listen(_onTelemetry);
     WakelockPlus.enable();
@@ -103,7 +98,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
     _ticker?.cancel();
     _sub?.cancel();
     _closeCamera();
-    _qr.close();
+    _tracker.close();
     WakelockPlus.disable();
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     super.dispose();
@@ -111,7 +106,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
 
   double get _t => _watch.elapsedMicroseconds / 1e6;
 
-  /// Şarj etme and Bütünleşik görev use the camera only; the robot just gets the dock command.
+  /// Şarj etme and Bütünleşik görev use the camera only (no robot data).
   bool get _cameraOnly => widget.task == TaskType.charging || widget.task == TaskType.integrated;
   bool get _running => _phase == _Phase.running;
 
@@ -119,16 +114,16 @@ class _TestRunScreenState extends State<TestRunScreen> {
 
   Future<void> _onFrame(CameraImage img, int rotation) async {
     if (!mounted || _phase == _Phase.finishing) return;
-    var found = await _qr.scan(img, rotation);
+    final found = await _tracker.scan(img, rotation);
     if (!mounted || _phase == _Phase.finishing) return;
-    if (_cal.flip180) found = {for (final e in found.entries) e.key: e.value.rotated180()};
     final t = _running ? _t : _clock.elapsedMicroseconds / 1e6;
-    final pose = RobotPose.fromQr(t, found, _cal, _scale);
-    // Tilt: from the camera when the robot code is visible, otherwise from the robot.
+    final pose = _est.update(t, found);
+    // Tilt: from the camera when the robot marker is visible, otherwise from the robot.
     final tilt = pose.tiltDeg ?? (!_cameraOnly && _link.telemetryFresh ? _link.latest?.tilt : null);
     final m = _analyzer.update(pose, tilt);
     if (pose.visible) _lastSeenT = t;
     if (pose.stationVisible) _lastStationT = t;
+    if (pose.boxVisible) _lastBoxT = t;
     if (_running) {
       _eval!.addPose(pose, m);
       final p = m.position;
@@ -161,6 +156,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
 
   bool get _robotVisible => _seenRecently(_lastSeenT);
   bool get _stationVisible => _seenRecently(_lastStationT);
+  bool get _boxVisible => _seenRecently(_lastBoxT);
 
   // ---------- Telemetry ----------
 
@@ -179,16 +175,14 @@ class _TestRunScreenState extends State<TestRunScreen> {
       task: widget.task,
       settings: _settings,
       expected: widget.task == TaskType.direction ? _expected : null,
-      stationFloor: _cal.stationFloor,
-      // Box and turn measurement are not available with the side codes yet.
-      boxMarkerConfigured: false,
-      headingMarkersConfigured: false,
+      // Positions are relative to the station marker, so the station is the origin.
+      stationFloor: _cameraOnly && _est.hasStation ? Offset.zero : null,
+      headingMarkersConfigured: true,
     );
     _telLog.clear();
     _track.clear();
     _trail.clear();
-    _scale.reset();
-    _dockRequests = 0;
+    _est.resetFloor(); // one floor for the whole test
     if (_settings.recordVideo) _recording = await _cam.startRecording();
     _startedAt = DateTime.now();
     _watch
@@ -213,21 +207,6 @@ class _TestRunScreenState extends State<TestRunScreen> {
     setState(() => _phase = _Phase.running);
   }
 
-  /// Optional: asks the robot to drive to the station and latch on its own. Not sent
-  /// automatically: by default the app only watches. The request is logged in the record.
-  Future<void> _sendDockRequest() async {
-    if (!_link.isConnected) return;
-    await _link.command('dock');
-    _dockRequests++;
-    if (_running) _eval?.events.add({'t': _r(_t), 'event': 'dock_request'});
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Otonom yerleşme komutu gönderildi'), duration: Duration(seconds: 2)),
-      );
-      setState(() {});
-    }
-  }
-
   Future<void> _finish(String reason, {bool auto = false, bool aborted = false}) async {
     if (!_running) return;
     setState(() => _phase = _Phase.finishing);
@@ -246,7 +225,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
     ];
     final passed = criteria.where((c) => c.required).every((c) => c.passed);
     _link.send({'t': 'test', 'ev': 'end', 'task': widget.task.name, 'pass': passed});
-    final st = _cal.stationFloor;
+    final st = _cameraOnly && _est.hasStation ? Offset.zero : null;
 
     final rec = await _store.append({
       'schema': 3,
@@ -255,7 +234,6 @@ class _TestRunScreenState extends State<TestRunScreen> {
       'params': {
         if (widget.task == TaskType.direction) 'expected': _expected.name,
         if (st != null) 'station': [_r(st.dx), _r(st.dy)],
-        'qrSizeM': _cal.qrSizeM,
       },
       'startedAtMs': _startedAt!.millisecondsSinceEpoch,
       'startedAtIso': _startedAt!.toIso8601String(),
@@ -263,7 +241,6 @@ class _TestRunScreenState extends State<TestRunScreen> {
       'durationS': _r(t),
       'endReason': reason,
       'autoFinished': auto,
-      'dockRequests': _dockRequests,
       'aborted': aborted,
       'verdict': passed ? 'GECTI' : 'KALDI',
       'criteria': [for (final c in criteria) c.toJson()],
@@ -274,7 +251,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
       'events': _eval!.events,
       'track': _track,
       'trackColumns': ['t', 'x', 'y', 'heading', 'state', 'dir', 'camTilt'],
-      'calibration': _cal.toJson(),
+      'markers': MarkerIds.toJson(),
       'link': {
         'kind': _link.config?.kind.name,
         'endpoint': _link.config?.summary,
@@ -303,19 +280,6 @@ class _TestRunScreenState extends State<TestRunScreen> {
       ),
     );
     if (ok == true) _finish('Kullanıcı tarafından iptal edildi', aborted: true);
-  }
-
-  Future<void> _openCalibration() async {
-    await _closeCamera();
-    if (!mounted) return;
-    await Navigator.push(context, MaterialPageRoute(builder: (_) => const CalibrationScreen()));
-    if (!mounted) return;
-    SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft]);
-    _cal = context.read<CalibrationStore>().value;
-    _scale.reset();
-    _lastSeenT = null;
-    _lastStationT = null;
-    await _openCamera();
   }
 
   // ---------- UI ----------
@@ -356,7 +320,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
     return Stack(
       children: [
         Positioned.fill(
-          child: TrackingView(session: _cam, calibration: _cal, pose: _pose, trail: _trail),
+          child: TrackingView(session: _cam, pose: _pose, stationCorners: _est.stationCorners, trail: _trail),
         ),
         Positioned(
           left: 12,
@@ -364,7 +328,7 @@ class _TestRunScreenState extends State<TestRunScreen> {
           child: _chip(
             _running || _phase == _Phase.finishing
                 ? '${_recording ? '● KAYIT  ' : ''}${_fmt(_t)}'
-                : (_robotVisible ? 'Robot kodu okunuyor' : 'Robot kodu aranıyor…'),
+                : (_robotVisible ? 'Robot işaretçisi okunuyor' : 'Robot işaretçisi aranıyor…'),
             _running ? (_recording ? Colors.red : Colors.black54) : (_robotVisible ? passColor : Colors.black54),
           ),
         ),
@@ -406,22 +370,15 @@ class _TestRunScreenState extends State<TestRunScreen> {
   }
 
   List<(bool ok, String text, bool blocking)> _checks() {
-    final task = widget.task;
     return [
-      if (_cameraOnly)
-        (_link.isConnected, 'Robot bağlı (yalnız otonom komut göndermek için)', false)
-      else ...[
+      if (!_cameraOnly) ...[
         (_link.isConnected, 'Robot bağlı', true),
         (_link.telemetryFresh, 'Şarj, eğim ve pil bilgisi geliyor', true),
       ],
       (_cam.isReady, 'Kamera açık', true),
-      (_cal.hasStation, 'Kamera kurulumu yapıldı (istasyon konumu)', true),
-      (_robotVisible, 'Robot QR kodu okunuyor', true),
-      if (_cameraOnly) ...[
-        (_stationVisible, 'İstasyon QR kodu okunuyor', true),
-        (_cal.hasDock, 'Şarj konumu kaydedildi', true),
-      ],
-      if (task == TaskType.direction && _expected.isTurn) (false, 'Dönüş ölçümü henüz yok (yan QR ile)', false),
+      (_robotVisible, 'Robot işaretçisi okunuyor', true),
+      (_boxVisible, 'İlaç kutusu işaretçisi okunuyor', false),
+      (_stationVisible, 'İstasyon işaretçisi okunuyor', _cameraOnly),
       (_settings.recordVideo, 'Video kaydı açık', false),
     ];
   }
@@ -471,27 +428,12 @@ class _TestRunScreenState extends State<TestRunScreen> {
             ),
           ),
         const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.tune, size: 18),
-                label: const Text('Kamera kurulumu'),
-                onPressed: _openCalibration,
-              ),
-            ),
-            if (!_link.isConnected) ...[
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.link, size: 18),
-                  label: const Text('Bağlan'),
-                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ConnectScreen())),
-                ),
-              ),
-            ],
-          ],
-        ),
+        if (!_link.isConnected && !_cameraOnly)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.link, size: 18),
+            label: const Text('Bağlan'),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ConnectScreen())),
+          ),
         const SizedBox(height: 8),
       ],
     );
@@ -597,26 +539,13 @@ class _TestRunScreenState extends State<TestRunScreen> {
               color: _robotVisible ? passColor : Colors.orange,
             ),
             const SizedBox(width: 6),
-            Text(_robotVisible ? 'Robot kodu okunuyor' : 'Robot kodu okunamıyor', style: t.textTheme.bodySmall),
+            Text(_robotVisible ? 'Robot işaretçisi okunuyor' : 'Robot işaretçisi okunamıyor', style: t.textTheme.bodySmall),
           ],
         ),
-        if (_cameraOnly) ...[
-          const SizedBox(height: 8),
-          _dockButton(),
-        ],
         const SizedBox(height: 8),
       ],
     );
   }
-
-  Widget _dockButton() => SizedBox(
-        width: double.infinity,
-        child: OutlinedButton.icon(
-          icon: const Icon(Icons.ev_station),
-          label: Text(_dockRequests == 0 ? 'Otonom yerleşme komutu gönder' : 'Komutu tekrar gönder ($_dockRequests)'),
-          onPressed: _link.isConnected && _phase != _Phase.finishing ? _sendDockRequest : null,
-        ),
-      );
 
   Widget _bottomButton() {
     switch (_phase) {

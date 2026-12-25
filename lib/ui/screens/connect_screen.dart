@@ -217,7 +217,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         if (_kind == LinkKind.simulator) ...[
           Text(
             'Donanım olmadan uygulamayı denemek için yerleşik robot simülatörü. Manuel komutlara yanıt verir, '
-            'istasyona kendisi yerleşir; pil, şarj, eğim, mesafe, IR ve kutu bilgisi üretir.',
+            'istasyona kendisi yerleşir; pil, şarj, eğim, mesafe ve IR bilgisi üretir.',
             style: t.textTheme.bodyMedium,
           ),
           const SizedBox(height: 16),

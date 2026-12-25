@@ -2,11 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
-import '../../models/calibration.dart';
 import '../../models/task.dart';
 import '../../storage/record_store.dart';
 import '../widgets/common.dart';
-import 'calibration_screen.dart';
 import 'records_screen.dart';
 import 'result_screen.dart';
 import 'test_run_screen.dart';
@@ -44,8 +42,6 @@ class TestsTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context);
     final records = context.watch<RecordStore>().records;
-    final cal = context.watch<CalibrationStore>().value;
-    final calOk = cal.hasStation;
     final df = DateFormat('dd.MM HH:mm', 'tr_TR');
 
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
@@ -53,19 +49,6 @@ class TestsTab extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
         child: Text('Bir test seçin. Sonuç otomatik değerlendirilir ve değiştirilemez olarak kaydedilir.',
             style: t.textTheme.bodyMedium),
-      ),
-      Card(
-        color: calOk ? null : Colors.orange.shade50,
-        child: ListTile(
-          leading: Icon(Icons.videocam_outlined, color: calOk ? passColor : Colors.orange),
-          title: const Text('Kamera kurulumu (QR)'),
-          subtitle: Text(calOk
-              ? 'QR ${(cal.qrSizeM * 100).toStringAsFixed(1)} cm · istasyon kayıtlı'
-                  '${cal.hasDock ? ' · şarj konumu kayıtlı' : ''}'
-              : 'Telefonu robotun yanına sabitleyin ve QR kodlarını tanıtın'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CalibrationScreen())),
-        ),
       ),
       for (final task in TaskType.values)
         Card(

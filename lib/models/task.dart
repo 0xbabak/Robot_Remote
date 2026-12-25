@@ -33,12 +33,10 @@ extension TaskTypeInfo on TaskType {
             '30 sn dolunca test kendiliğinden biter.',
         TaskType.direction => 'Eldivenle tek komut verilir. Yön ve kat edilen mesafe kameradan ölçülür; '
             'robot durup 2 sn beklediğinde test biter.',
-        TaskType.charging => 'Uygulama yalnız izler: robot istasyona kendisi gider; kamera, kaydedilen şarj konumunda '
-            '2 sn sabit kalınca kenetlendi sayar. İsterseniz test sırasında otonom yerleşme komutu gönderebilirsiniz. '
-            'Robottan veri alınmaz.',
+        TaskType.charging => 'Uygulama yalnız izler: robot istasyona kendisi gider; kamera, robot istasyonun yanında '
+            '2 sn sabit kalınca kenetlendi sayar. Robottan veri alınmaz.',
         TaskType.integrated => 'Uygulama yalnız izler: kamera robotun hareket ettiğini, en az 5 sn dengede beklediğini ve '
-            'istasyona kenetlendiğini değerlendirir. İsterseniz otonom yerleşme komutu gönderebilirsiniz. '
-            'Robottan veri alınmaz.',
+            'istasyona kenetlendiğini değerlendirir. Robottan veri alınmaz.',
       };
 
   IconData get icon => switch (this) {

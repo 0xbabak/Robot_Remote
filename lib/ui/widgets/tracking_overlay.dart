@@ -4,23 +4,24 @@ import 'package:camera/camera.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../analysis/motion.dart';
-import '../../models/calibration.dart';
 import '../../vision/camera_session.dart';
 
-/// Camera preview with the QR tracking overlay. Overlay coordinates are normalised to the
-/// upright analysed frame; with [Calibration.flip180] the preview is turned as well.
+/// Camera preview with the ArUco tracking overlay. Overlay coordinates are normalised to the
+/// upright analysed frame.
 class TrackingView extends StatelessWidget {
   const TrackingView({
     super.key,
     required this.session,
-    required this.calibration,
     this.pose,
+    this.stationCorners,
     this.trail = const [],
   });
 
   final CameraSession session;
-  final Calibration calibration;
   final RobotPose? pose;
+
+  /// Smoothed station marker (shown dashed while the live one is hidden).
+  final List<Offset>? stationCorners;
   final List<Offset> trail;
 
   @override
@@ -44,8 +45,8 @@ class TrackingView extends StatelessWidget {
       child: AspectRatio(
         aspectRatio: session.aspectRatio,
         child: Stack(fit: StackFit.expand, children: [
-          Transform.rotate(angle: calibration.flip180 ? math.pi : 0, child: CameraPreview(c)),
-          CustomPaint(painter: TrackingPainter(calibration: calibration, pose: pose, trail: trail)),
+          CameraPreview(c),
+          CustomPaint(painter: TrackingPainter(pose: pose, stationCorners: stationCorners, trail: trail)),
         ]),
       ),
     );
@@ -53,29 +54,34 @@ class TrackingView extends StatelessWidget {
 }
 
 class TrackingPainter extends CustomPainter {
-  TrackingPainter({required this.calibration, this.pose, this.trail = const []});
+  TrackingPainter({this.pose, this.stationCorners, this.trail = const []});
 
-  final Calibration calibration;
   final RobotPose? pose;
+  final List<Offset>? stationCorners;
   final List<Offset> trail;
 
   @override
   void paint(Canvas canvas, Size size) {
     Offset px(Offset n) => Offset(n.dx * size.width, n.dy * size.height);
 
-    // Remembered station position (origin of the distance axis).
-    final sc = calibration.stationCenter;
-    if (sc != null) {
-      final x = sc.dx * size.width;
+    // Smoothed station marker (origin of the floor), dashed.
+    final sc = stationCorners;
+    if (sc != null && sc.length == 4) {
       final dash = Paint()
-        ..color = Colors.greenAccent.withValues(alpha: 0.6)
+        ..color = Colors.greenAccent.withValues(alpha: 0.7)
         ..strokeWidth = 1.5;
-      for (var y = 0.0; y < size.height; y += 14) {
-        canvas.drawLine(Offset(x, y), Offset(x, y + 7), dash);
+      for (var i = 0; i < 4; i++) {
+        final a = px(sc[i]), b = px(sc[(i + 1) % 4]);
+        final len = (b - a).distance;
+        if (len < 1) continue;
+        final u = (b - a) / len;
+        for (var d = 0.0; d < len; d += 8) {
+          canvas.drawLine(a + u * d, a + u * math.min(d + 4, len), dash);
+        }
       }
     }
 
-    // Trail of the robot code centre.
+    // Trail of the robot marker centre.
     if (trail.length >= 2) {
       final p = Paint()
         ..color = Colors.cyanAccent
@@ -108,25 +114,37 @@ class TrackingPainter extends CustomPainter {
     }
 
     code(pose.stationCorners, Colors.greenAccent, 'İSTASYON');
-    code(pose.robotCorners,
-        Colors.orangeAccent, pose.tiltDeg == null ? 'ROBOT' : 'ROBOT  ${pose.tiltDeg!.toStringAsFixed(1)}°');
+    code(pose.boxCorners, Colors.lightBlueAccent, 'İLAÇ KUTUSU');
+    code(
+      pose.robotCorners,
+      Colors.orangeAccent,
+      [
+        'ROBOT',
+        if (pose.tiltDeg != null) 'eğim ${pose.tiltDeg!.toStringAsFixed(1)}°',
+        if (pose.heading != null) 'yön ${(pose.heading! * 180 / math.pi).toStringAsFixed(0)}°',
+      ].join('  '),
+    );
 
-    // Forward arrow from the robot code.
+    // Forward arrow towards the robot marker's printed top edge (the robot's front).
     final c = pose.centerImg;
     if (c != null && pose.robotCorners != null) {
       final rc = [for (final p in pose.robotCorners!) px(p)];
-      final side = (rc[1] - rc[0]).distance;
-      final dir = calibration.forwardIsRight ? 1.0 : -1.0;
-      final from = px(c) + Offset(dir * side * 0.7, 0);
-      final to = from + Offset(dir * side * 0.9, 0);
+      final centre = px(c);
+      final front = (rc[0] + rc[1]) / 2;
+      final v = front - centre;
+      final len = math.max(v.distance, 8.0);
+      final u = v / len;
+      final n = Offset(-u.dy, u.dx);
+      final from = centre + u * (len + 6);
+      final to = from + u * len * 1.6;
       final arrow = Paint()
         ..color = Colors.orangeAccent
         ..strokeWidth = 4
         ..strokeCap = StrokeCap.round;
       canvas.drawLine(from, to, arrow);
-      canvas.drawLine(to, to + Offset(-dir * 10, -7), arrow);
-      canvas.drawLine(to, to + Offset(-dir * 10, 7), arrow);
-      _label(canvas, 'ÖN', to + Offset(dir > 0 ? 4 : -24, -20), Colors.orangeAccent);
+      canvas.drawLine(to, to - u * 10 + n * 7, arrow);
+      canvas.drawLine(to, to - u * 10 - n * 7, arrow);
+      _label(canvas, 'ÖN', to + Offset(u.dx >= 0 ? 4 : -24, -20), Colors.orangeAccent);
     }
   }
 

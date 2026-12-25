@@ -37,9 +37,11 @@ class SettingsScreen extends StatelessWidget {
             slider('Toparlanma eşiği', '°', s.recoverAngleDeg, 3, 20, 17,
                 (v) => store.update(s.copyWith(recoverAngleDeg: v)),
                 help: 'Bu açının üstünde robot "toparlanıyor" gösterilir.'),
-            slider('Şarj konumu toleransı', 'cm', s.stationRadiusM * 100, 2, 20, 18,
+            slider('İstasyona yakınlık', 'cm', s.stationRadiusM * 100, 5, 40, 35,
                 (v) => store.update(s.copyWith(stationRadiusM: v / 100)),
-                help: 'Robot kodu, kurulumda kaydedilen şarj konumuna bu kadar yakınsa robot istasyonda kabul edilir.'),
+                help: 'Robotun üstündeki işaretçi, istasyonun üstündeki işaretçiye yatayda bu kadar yakın olup 2 sn '
+                    'hareketsiz kalırsa robot istasyona kenetlenmiş sayılır. Robot şarjdayken iki işaretçi arasındaki '
+                    'mesafeden biraz büyük seçin.'),
             slider('Hareket eşiği (kamera)', 'cm/s', s.moveSpeedMps * 100, 2, 20, 18,
                 (v) => store.update(s.copyWith(moveSpeedMps: v / 100))),
             slider('Dönüş eşiği (kamera)', '°/s', s.turnRateDps, 5, 60, 55, (v) => store.update(s.copyWith(turnRateDps: v))),
@@ -51,7 +53,7 @@ class SettingsScreen extends StatelessWidget {
             ),
             SwitchListTile(
               title: const Text('Yüksek çözünürlük'),
-              subtitle: const Text('Kameranın en yüksek çözünürlüğü (normalde 1080p). Küçük QR kodları uzaktan daha iyi okunur; telefon yavaşlarsa kapatın.'),
+              subtitle: const Text('Kameranın en yüksek çözünürlüğü (normalde 1080p). Küçük işaretçiler uzaktan daha iyi okunur; telefon yavaşlarsa kapatın.'),
               value: s.highResolution,
               onChanged: (v) => store.update(s.copyWith(highResolution: v)),
             ),
@@ -84,7 +86,7 @@ class SettingsScreen extends StatelessWidget {
               const SelectableText(
                 'Uygulama → robot\n'
                 '{"t":"ping","seq":17}          her saniye\n'
-                '{"t":"cmd","c":"fwd"}          fwd|back|left|right|stop|dock\n'
+                '{"t":"cmd","c":"fwd"}          fwd|back|left|right (basılı tutulurken)\n'
                 '{"t":"test","ev":"start",...}  bilgi amaçlı\n\n'
                 'Robot → uygulama (her ping için, en az 1 Hz)\n'
                 '{"t":"tel","seq":17,"bat":82,"chg":0,"tilt":-2.4}\n\n'
@@ -92,9 +94,9 @@ class SettingsScreen extends StatelessWidget {
                 'chg:  şarj oluyor mu (0/1)\n'
                 'tilt: eğim açısı (°)\n'
                 'Hareket, yön, mesafe, konum ve eğim test sırasında\n'
-                'telefon kamerasıyla (QR kodu) ölçülür.\n'
+                'telefon kamerasıyla (ArUco işaretçisi) ölçülür.\n'
                 'Her mesaj tek satır JSON, sonunda \\n.\n'
-                'Manuel komut 500 ms gelmezse robot durmalıdır.',
+                'Ayrı bir dur komutu yoktur: komut 500 ms gelmezse\nrobot kendisi durmalıdır.',
                 style: TextStyle(fontFamily: 'monospace', fontSize: 12),
               ),
             ]),

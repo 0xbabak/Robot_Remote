@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 
-/// Owns the phone's back camera: live preview, a frame stream for QR tracking, and
+/// Owns the phone's back camera: live preview, a frame stream for ArUco tracking, and
 /// video recording of a test (frames keep flowing while recording).
 class CameraSession extends ChangeNotifier {
   CameraController? controller;
@@ -49,7 +49,7 @@ class CameraSession extends ChangeNotifier {
       final back = cams.firstWhere((c) => c.lensDirection == CameraLensDirection.back, orElse: () => cams.first);
       final c = CameraController(
         back,
-        // Small QR codes need detail: 1080p by default, the sensor maximum on request.
+        // Small markers need detail: 1080p by default, the sensor maximum on request.
         highResolution ? ResolutionPreset.max : ResolutionPreset.veryHigh,
         enableAudio: false,
         imageFormatGroup: Platform.isIOS ? ImageFormatGroup.bgra8888 : ImageFormatGroup.nv21,

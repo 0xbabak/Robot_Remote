@@ -3,7 +3,7 @@ import 'dart:convert';
 /// One status message received from the robot.
 ///
 /// Wire format (preferred): one JSON object per line, e.g.
-///   {"t":"tel","seq":17,"bat":82,"chg":1,"tilt":-2.4,"dist":143.5,"ir":2,"yaw":12.5,"mot":"fwd","box":1}
+///   {"t":"tel","seq":17,"bat":82,"chg":1,"tilt":-2.4,"dist":143.5,"ir":2,"yaw":12.5,"mot":"fwd"}
 /// `bat`, `chg` and `tilt` are required by the specification. Motion is measured with
 /// `dist` (distance sensor, cm), `yaw` (IMU heading, deg) and `ir` (38 kHz IR receiver(s)).
 /// For very simple firmware `bat=82;chg=1;tilt=-2.4` or a bare `82,1,-2.4` are also accepted.
@@ -15,7 +15,6 @@ class Telemetry {
     this.charging = false,
     this.tilt,
     this.docked,
-    this.boxPresent,
     this.seq,
     this.robotMillis,
     this.robotState,
@@ -42,8 +41,6 @@ class Telemetry {
   /// Optional: robot-side dock detection (contacts / IR).
   final bool? docked;
 
-  /// Optional: robot-side load sensor for the medicine box.
-  final bool? boxPresent;
 
   /// Echo of the app's ping sequence number, used for latency measurement.
   final int? seq;
@@ -105,7 +102,6 @@ class Telemetry {
       charging: _bool(chgRaw) ?? false,
       tilt: tilt,
       docked: _bool(m['dock'] ?? m['docked']),
-      boxPresent: _bool(m['box'] ?? m['load']),
       seq: _num(m['seq'])?.toInt(),
       robotMillis: _num(m['ms'])?.toInt(),
       robotState: m['state']?.toString(),
@@ -168,7 +164,6 @@ class Telemetry {
         'chg': charging,
         if (tilt != null) 'tilt': _r3(tilt!),
         if (docked != null) 'dock': docked,
-        if (boxPresent != null) 'box': boxPresent,
         if (distanceCm != null) 'dist': _r3(distanceCm!),
         if (ir != null) 'ir': ir,
         if (yawDeg != null) 'yaw': _r3(yawDeg!),

@@ -20,8 +20,6 @@ class Spec {
   static const staticMaxDriftM = 0.20;
   static const stopHoldS = 2.0;
   static const afterChargeHoldS = 2.0;
-  static const boxMissingS = 1.5;
-  static const boxSeparationM = 0.35;
   static const settledTiltRangeDeg = 3.0;
   static const minVisibility = 60.0;
 
@@ -62,7 +60,7 @@ class _Period {
 /// Collects evidence for one test and decides pass/fail.
 ///
 /// Motion, direction, distance, final position, station position and tilt come from the
-/// phone camera ([addPose], QR code on the robot's side); the robot supplies charging
+/// phone camera ([addPose], ArUco marker on the robot's side); the robot supplies charging
 /// status and battery level, and its own tilt as a fallback when the code is not
 /// visible ([addTelemetry]). Pure Dart, unit-tested with synthetic data.
 class TaskEvaluator {
@@ -71,7 +69,6 @@ class TaskEvaluator {
     required this.settings,
     this.expected,
     this.stationFloor,
-    this.boxMarkerConfigured = false,
     this.headingMarkersConfigured = false,
   });
 
@@ -82,11 +79,11 @@ class TaskEvaluator {
   bool get cameraOnly => task == TaskType.charging || task == TaskType.integrated;
   final ExpectedMove? expected;
   final Offset? stationFloor;
-  final bool boxMarkerConfigured;
   final bool headingMarkersConfigured;
 
   // ---- Camera evidence ----
   int frames = 0, visibleFrames = 0;
+
   Offset? startPos, lastPos, _odoAnchor;
   double pathM = 0;
   double? startHeading, _lastHeading;
@@ -118,13 +115,7 @@ class TaskEvaluator {
   double? batteryStart, batteryAtCharge, batteryLast;
   final _recentTilt = <MapEntry<double, double>>[];
 
-  // ---- Box (camera) ----
-  double? _boxMissingSince, _boxFarSince;
-  double? boxDropT;
-  String? boxDropReason;
-  int boxSeenFrames = 0;
-
-  /// Timestamped event log (state changes, charge start, box drop) for the record.
+  /// Timestamped event log (state changes, charge start, latch) for the record.
   final events = <Map<String, dynamic>>[];
 
   void addPose(RobotPose pose, MotionSnapshot m) {
@@ -200,23 +191,6 @@ class TaskEvaluator {
       }
     }
 
-    // Box (camera): missing while the robot is visible, or separated from the robot.
-    if (boxMarkerConfigured && pose.boxPos != null) boxSeenFrames++;
-    if (boxMarkerConfigured && boxDropT == null && pose.visible) {
-      if (pose.boxPos == null) {
-        _boxMissingSince ??= t;
-        if (t - _boxMissingSince! >= Spec.boxMissingS) _dropBox(_boxMissingSince!, 'Kutu kameradan kayboldu');
-      } else {
-        _boxMissingSince = null;
-        final sep = (pose.boxPos! - pose.position!).distance;
-        if (sep > Spec.boxSeparationM) {
-          _boxFarSince ??= t;
-          if (t - _boxFarSince! >= 0.7) _dropBox(_boxFarSince!, 'Kutu robottan ${sep.toStringAsFixed(2)} m ayrıldı');
-        } else {
-          _boxFarSince = null;
-        }
-      }
-    }
   }
 
   double? _lastCameraTiltT;
@@ -237,7 +211,7 @@ class TaskEvaluator {
   void addTelemetry(double t, Telemetry tel) {
     if (cameraOnly) return; // judged by the camera only
     telemetryCount++;
-    // The robot's own tilt is used only while the camera cannot read the robot code.
+    // The robot's own tilt is used only while the camera cannot see the robot marker.
     final cameraTiltFresh = _lastCameraTiltT != null && t - _lastCameraTiltT! <= 1.0;
     if (tel.tilt != null && !cameraTiltFresh) _tiltSample(t, tel.tilt!);
     if (tel.battery != null) {
@@ -261,12 +235,6 @@ class TaskEvaluator {
       events.add({'t': _r(t), 'event': 'charge_start'});
     }
     _lastCharging = tel.charging;
-  }
-
-  void _dropBox(double t, String reason) {
-    boxDropT = t;
-    boxDropReason = reason;
-    events.add({'t': _r(t), 'event': 'box_drop', 'reason': reason});
   }
 
   void _closeStatic(double t) {
@@ -333,7 +301,7 @@ class TaskEvaluator {
         ? (atStationStillSince != null ? 'oturuyor…' : 'bekleniyor')
         : '${latchT!.toStringAsFixed(1)}. sn';
     final station = stationFloor == null
-        ? 'kaydedilmedi'
+        ? 'istasyon görülmedi'
         : (lastPos == null ? '—' : '${((lastPos! - stationFloor!).distance * 100).toStringAsFixed(0)} cm');
     return switch (task) {
       TaskType.staticBalance => [
@@ -381,7 +349,7 @@ class TaskEvaluator {
               : 'En uzun kesinti ${maxLinkGapS.toStringAsFixed(2)} sn · $telemetryCount mesaj',
         );
     Criterion camera() => Criterion(
-          'Robot QR kodu kamerada izlendi',
+          'Robot işaretçisi kamerada izlendi',
           visPct >= Spec.minVisibility,
           'Karelerin %${visPct.toStringAsFixed(0)}’inde görüldü',
         );
@@ -403,9 +371,12 @@ class TaskEvaluator {
           final deg = radToDeg(headingChangeRad);
           final measured = deg.abs() < 20 ? null : (deg > 0 ? ExpectedMove.left : ExpectedMove.right);
           c.add(Criterion('Doğru yön (${exp.label})', headingMarkersConfigured && measured == exp,
-              !headingMarkersConfigured ? 'Dönüş ölçümü henüz yok (yan QR kodu dönüşte görünmez)' : 'Ölçülen: ${measured?.label ?? 'dönüş yok'}'));
-          c.add(Criterion('Dönüş açısı (${Spec.minTurnDeg.toInt()}–${Spec.maxTurnDeg.toInt()}°)',
-              deg.abs() >= Spec.minTurnDeg && deg.abs() <= Spec.maxTurnDeg, '${deg.abs().toStringAsFixed(0)}°'));
+              !headingMarkersConfigured ? 'Dönüş ölçümü yok' : 'Ölçülen: ${measured?.label ?? 'dönüş yok'}'));
+          c.add(Criterion(
+            'Dönüş açısı (${Spec.minTurnDeg.toInt()}–${Spec.maxTurnDeg.toInt()}°)',
+            deg.abs() >= Spec.minTurnDeg && deg.abs() <= Spec.maxTurnDeg,
+            '${deg.abs().toStringAsFixed(0)}°',
+          ));
         } else {
           final measured = _measuredLinearDir();
           c.add(Criterion('Doğru yön (${exp.label})', measured == exp,
@@ -477,7 +448,7 @@ class TaskEvaluator {
   /// there, still, for [Spec.latchHoldS].
   void _latchCriteria(List<Criterion> c) {
     if (stationFloor == null) {
-      c.add(const Criterion('İstasyona kenetlendi (kamera)', false, 'Kamera kurulumunda şarj konumu kaydedilmedi'));
+      c.add(const Criterion('İstasyona kenetlendi (kamera)', false, 'Şarj istasyonu işaretçisi görülmedi'));
       return;
     }
     final finalD = lastPos != null ? (lastPos! - stationFloor!).distance : null;
@@ -509,7 +480,7 @@ class TaskEvaluator {
             : (finalD != null ? 'Son konum istasyona ${finalD.toStringAsFixed(2)} m' : 'Robot görülmedi'),
       ));
     } else {
-      c.add(const Criterion('İstasyonda doğru konum (kamera)', false, 'Kamera kurulumunda şarj konumu kaydedilmedi'));
+      c.add(const Criterion('İstasyonda doğru konum (kamera)', false, 'Şarj istasyonu işaretçisi görülmedi'));
     }
     c.add(Criterion(
       'Yerleşme oturdu (eğim sabit)',

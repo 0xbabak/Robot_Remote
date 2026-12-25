@@ -247,8 +247,9 @@ class BleTransport implements RobotTransport {
 /// A small physics model: the robot drives on a line in front of a wall that holds
 /// the charging station. The distance sensor reads the wall, the 38 kHz IR receiver
 /// sees the station beacon when facing it. It obeys the same commands as the real
-/// robot (fwd/back/left/right/stop/dock), stops by itself when manual commands stop
-/// arriving, docks autonomously and pushes telemetry at 5 Hz plus on every ping.
+/// robot (fwd/back/left/right), stops by itself when commands stop arriving, docks by
+/// itself once it is left idle inside the station's 30 cm approach zone, and pushes
+/// telemetry at 5 Hz plus on every ping.
 class SimulatedRobot implements RobotTransport {
   final _ctrl = StreamController<String>.broadcast();
   final _rnd = math.Random();
@@ -257,7 +258,6 @@ class SimulatedRobot implements RobotTransport {
 
   double battery = 76;
   bool charging = false;
-  bool boxPresent = true;
   double distToWall = 180; // cm, along the robot axis when yaw = 0
   double yaw = 0; // deg
   double _v = 0, _w = 0; // cm/s, deg/s
@@ -284,6 +284,8 @@ class SimulatedRobot implements RobotTransport {
     _lastT = t;
     final manual = !docking && command != 'idle';
     if (manual && DateTime.now().difference(_lastCmd).inMilliseconds > 600) command = 'idle'; // safety watchdog
+    // Autonomous docking: idle inside the approach zone and not on the charger yet.
+    if (!docking && command == 'idle' && !charging && distToWall <= 30 && distToWall > 6) docking = true;
     var v = 0.0, w = 0.0;
     if (docking) {
       final err = _wrap(-yaw);
@@ -347,8 +349,6 @@ class SimulatedRobot implements RobotTransport {
     _kickT = _t;
   }
 
-  void toggleBox() => boxPresent = !boxPresent;
-
   void _emit(int? seq) {
     if (_ctrl.isClosed) return;
     _ctrl.add(jsonEncode({
@@ -362,7 +362,6 @@ class SimulatedRobot implements RobotTransport {
       'yaw': double.parse(yaw.toStringAsFixed(1)),
       'mot': command,
       'dock': distToWall <= 8 ? 1 : 0,
-      'box': boxPresent ? 1 : 0,
       'seq': ?seq,
       'ms': _sw.elapsedMilliseconds,
     }));
@@ -376,11 +375,9 @@ class SimulatedRobot implements RobotTransport {
         Future.delayed(Duration(milliseconds: 15 + _rnd.nextInt(30)), () => _emit(m['seq'] as int?));
       } else if (m['t'] == 'cmd') {
         final c = m['c'] as String;
-        if (c == 'dock') {
-          docking = true;
-        } else {
+        if (const ['fwd', 'back', 'left', 'right'].contains(c)) {
           docking = false;
-          command = c == 'stop' ? 'idle' : c;
+          command = c;
           _lastCmd = DateTime.now();
         }
       }

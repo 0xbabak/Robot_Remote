@@ -113,7 +113,6 @@ class _SimulatorCard extends StatelessWidget {
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
             OutlinedButton(onPressed: sim.push, child: const Text('Robotu it')),
-            OutlinedButton(onPressed: sim.toggleBox, child: Text(sim.boxPresent ? 'Kutuyu düşür' : 'Kutuyu koy')),
           ]),
         ]),
       ),
